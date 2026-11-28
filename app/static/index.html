@@ -993,6 +993,15 @@
           </div>
         </div>
       </div>
+
+      <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+          <span style="font-size:12px;font-weight:800;color:var(--ink)">🛡️ 双 Agent 权限开关清单（随时手动勾选 · 改完点保存立即生效）</span>
+          <span style="font-size:11px;color:var(--muted)">系统设置 / 删整本书 / 数据备份永久仅限管理员</span>
+        </div>
+        <div id="cfgPermMatrixBox" style="display:flex;flex-direction:column;gap:6px"></div>
+      </div>
+
       <div class="modal-footer" style="justify-content:space-between">
         <button onclick="testLlm()">🔌 保存并测试大模型</button>
         <div style="display:flex;gap:8px">
@@ -2164,8 +2173,31 @@
         document.getElementById('cfgWriterHint').textContent = s.writer_api_key_configured ? `（已配置：${s.writer_api_key_masked}）` : '（未单独配置）';
         document.getElementById('cfgPubKey').value = '';
         document.getElementById('cfgPubHint').textContent = s.publisher_api_key_configured ? `（已配置：${s.publisher_api_key_masked}）` : '（未单独配置）';
+        renderSettingsPermissions(s.agent_permission_catalog || [], s.agent_permissions || {});
         openModal('settingsModal');
       } catch (e) { showToast(e.message); }
+    }
+    function renderSettingsPermissions(catalog, perms) {
+      const box = document.getElementById('cfgPermMatrixBox');
+      const groups = [
+        { role: 'writer', title: '✍️ 写稿 Agent (WRITER_API_KEY) 可调用权限' },
+        { role: 'publisher', title: '🚀 番茄发布 Agent (PUBLISHER_API_KEY) 可调用权限' },
+      ];
+      box.innerHTML = groups.map(g => {
+        const rows = catalog.filter(c => c.role === g.role).map(c => {
+          const checked = perms[c.id] !== undefined ? !!perms[c.id] : !!c.default;
+          const isRisky = c.id.includes('delete') || c.id.includes('ai_tools');
+          return `
+            <label style="display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border-radius:8px;background:#fff;border:1px solid var(--border);cursor:pointer">
+              <input type="checkbox" class="cfg-perm-cb" data-perm-id="${esc(c.id)}" ${checked ? 'checked' : ''} style="width:auto;margin-top:2px" />
+              <span style="flex:1;line-height:1.45">
+                <span style="font-size:12px;font-weight:700;color:${isRisky ? '#B45309' : 'var(--ink)'}">${esc(c.label)}</span>
+                <span style="display:block;font-size:10.5px;color:var(--muted);font-family:monospace">${esc(c.endpoints)}</span>
+              </span>
+            </label>`;
+        }).join('');
+        return `<div style="margin-bottom:4px"><div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:4px">${g.title}</div><div style="display:flex;flex-direction:column;gap:5px">${rows}</div></div>`;
+      }).join('');
     }
     function genRoleKey(inputId, prefix) {
       const c = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -2174,6 +2206,10 @@
       document.getElementById(inputId).value = s;
     }
     async function saveSettings(silent = false) {
+      const agentPerms = {};
+      document.querySelectorAll('.cfg-perm-cb').forEach(cb => {
+        agentPerms[cb.getAttribute('data-perm-id')] = !!cb.checked;
+      });
       const payload = {
         llm_base_url: document.getElementById('cfgBaseUrl').value.trim(),
         llm_outline_model: document.getElementById('cfgOutlineModel').value.trim(),
@@ -2181,6 +2217,7 @@
         meme_kb_url: document.getElementById('cfgMemeUrl').value.trim(),
         author_name: document.getElementById('cfgAuthor').value.trim(),
         public_domain: document.getElementById('cfgDomain').value.trim(),
+        agent_permissions: agentPerms,
       };
       const k1 = document.getElementById('cfgLlmKey').value.trim(); if (k1) payload.llm_api_key = k1;
       const k2 = document.getElementById('cfgMemeKey').value.trim(); if (k2) payload.meme_kb_api_key = k2;
@@ -2250,7 +2287,14 @@ Body JSON 示例：
      "timeline_event": {"in_world_time":"第三天夜","reader_known":"...","author_truth":"..."},
      "status": "ready"
    }
-   → 接口立即返回进阶 quality_report（含 AI 套话 / 句式开头单调 / 跨章口头禅复读 / 菜市场撞车名检查）：若 level != "green"，请根据 issues 自我返工后重新提交，达标再设 status="ready"！`;
+   → 接口立即返回进阶 quality_report（含 AI 套话 / 句式开头单调 / 跨章口头禅复读 / 菜市场撞车名检查）：若 level != "green"，请根据 issues 自我返工后重新提交，达标再设 status="ready"！
+
+三、已默认开放的进阶维护接口（均可在「⚙️ 设置」中随时手动勾选开关）
+- 自查当前已开通权限：GET https://${domain}/api/agent/permissions
+- 重绘 / 换风格 600×800 封面：POST https://${domain}/api/books/{book_id}/cover
+- 标记双时间线已揭晓 / 回收伏笔：PATCH https://${domain}/api/timeline/{ev_id} · PATCH https://${domain}/api/foreshadows/{fs_id}
+- 历史版本一键回滚：POST https://${domain}/api/chapters/{chapter_id}/revisions/{rev_id}/rollback
+- 新建 / 更新自定义写作 Skill：PUT https://${domain}/api/skills`;
       } else {
         document.getElementById('agentDocDesc').textContent =
           '🔒 番茄发布 Agent 仅拥有待发队列只读权限与 mark-published 回写权限，绝对不可修改正文、大纲、人物设定或系统配置！';

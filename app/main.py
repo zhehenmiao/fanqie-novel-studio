@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import io
+import json
 import threading
 import uuid
 import zipfile
@@ -16,6 +17,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.config import (
+    AGENT_PERMISSION_CATALOG,
     AI_WEBNOVEL_CLICHES,
     BANNED_OVERUSED_NAMES,
     BOOK_MODES,
@@ -184,6 +186,72 @@ def verify_publisher_auth(
     raise HTTPException(status_code=401, detail="需要管理员或番茄发布 Agent 专用凭证 (publisher_api_key)")
 
 
+def get_effective_agent_permissions() -> Dict[str, bool]:
+    perms: Dict[str, bool] = {str(p["id"]): bool(p["default"]) for p in AGENT_PERMISSION_CATALOG}
+    saved = get_all_app_settings()
+    raw = saved.get("agent_permissions")
+    if raw:
+        try:
+            overrides = json.loads(raw)
+            if isinstance(overrides, dict):
+                for k, v in overrides.items():
+                    if k in perms:
+                        perms[k] = bool(v)
+        except Exception:
+            pass
+    return perms
+
+
+def require_writer_perm(perm_id: str):
+    """Granular permission guard for Writing Agent: Admin always passes; valid writer_api_key checks toggleable perm_id."""
+
+    def _dep(
+        x_admin_token: Optional[str] = Header(default=None),
+        authorization: Optional[str] = Header(default=None),
+    ) -> None:
+        if _is_admin_credentials(x_admin_token, authorization):
+            return
+        bearer = _extract_bearer(authorization)
+        if bearer:
+            keys = _get_runtime_keys()
+            effective_writer = keys["writer"] or keys["legacy"]
+            if effective_writer and hmac.compare_digest(bearer, effective_writer):
+                if get_effective_agent_permissions().get(perm_id, False):
+                    return
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"写稿 Agent 权限「{perm_id}」未开启，请管理员在「⚙️ 设置」中勾选放行",
+                )
+        raise HTTPException(status_code=401, detail="需要管理员或写稿 Agent 专用凭证 (writer_api_key)")
+
+    return _dep
+
+
+def require_publisher_perm(perm_id: str):
+    """Granular permission guard for Publishing Agent: Admin always passes; valid publisher_api_key checks toggleable perm_id."""
+
+    def _dep(
+        x_admin_token: Optional[str] = Header(default=None),
+        authorization: Optional[str] = Header(default=None),
+    ) -> None:
+        if _is_admin_credentials(x_admin_token, authorization):
+            return
+        bearer = _extract_bearer(authorization)
+        if bearer:
+            keys = _get_runtime_keys()
+            effective_pub = keys["publisher"] or keys["legacy"]
+            if effective_pub and hmac.compare_digest(bearer, effective_pub):
+                if get_effective_agent_permissions().get(perm_id, False):
+                    return
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"发布 Agent 权限「{perm_id}」未开启，请管理员在「⚙️ 设置」中勾选放行",
+                )
+        raise HTTPException(status_code=401, detail="需要管理员或番茄发布 Agent 专用凭证 (publisher_api_key)")
+
+    return _dep
+
+
 def verify_admin_auth(
     x_admin_token: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
@@ -284,6 +352,7 @@ class SettingsUpdateReq(BaseModel):
     image_api_key: Optional[str] = None
     image_base_url: Optional[str] = None
     image_model: Optional[str] = None
+    agent_permissions: Optional[Dict[str, bool]] = None
 
 
 class SkillUpsertReq(BaseModel):
@@ -366,6 +435,15 @@ class ForeshadowReq(BaseModel):
     status: str = "open"
 
 
+class ForeshadowPatchReq(BaseModel):
+    title: Optional[str] = None
+    details: Optional[str] = None
+    planted_chapter: Optional[int] = None
+    resolved_chapter: Optional[int] = None
+    priority: Optional[str] = None
+    status: Optional[str] = None
+
+
 class OutlineExpandReq(BaseModel):
     count: int = Field(default=8, ge=1, le=20)
     direction_hint: str = ""
@@ -424,6 +502,14 @@ class TimelineEventReq(BaseModel):
     author_truth: str = Field(..., min_length=1, max_length=300)
     reader_known: str = ""
     revealed: bool = False
+
+
+class TimelineEventPatchReq(BaseModel):
+    chapter_no: Optional[int] = None
+    in_world_time: Optional[str] = None
+    author_truth: Optional[str] = None
+    reader_known: Optional[str] = None
+    revealed: Optional[bool] = None
 
 
 class FactionReq(BaseModel):
@@ -578,6 +664,17 @@ def read_settings():
         "image_configured": bool(saved.get("image_api_key")),
         "image_base_url": saved.get("image_base_url") or "https://api.siliconflow.cn/v1",
         "image_model": saved.get("image_model") or "Kwai-Kolors/Kolors",
+        "agent_permissions": get_effective_agent_permissions(),
+        "agent_permission_catalog": AGENT_PERMISSION_CATALOG,
+    }
+
+
+@app.get("/api/agent/permissions", dependencies=[Depends(verify_read_auth)])
+def read_agent_permissions():
+    """Allow Agents to self-inspect which permissions the administrator currently enabled."""
+    return {
+        "permissions": get_effective_agent_permissions(),
+        "catalog": AGENT_PERMISSION_CATALOG,
     }
 
 
@@ -598,6 +695,12 @@ def update_settings(req: SettingsUpdateReq):
             if field in ("llm_base_url", "meme_kb_url", "image_base_url"):
                 v = v.rstrip("/")
             updates[field] = v
+    if req.agent_permissions is not None:
+        current = get_effective_agent_permissions()
+        for k, v in req.agent_permissions.items():
+            if k in current:
+                current[k] = bool(v)
+        updates["agent_permissions"] = json.dumps(current, ensure_ascii=False)
     if updates:
         set_app_settings(updates)
     return {"ok": True, "settings": read_settings()}
@@ -625,13 +728,13 @@ def get_skills():
     return {"items": list_skill_presets()}
 
 
-@app.put("/api/skills", dependencies=[Depends(verify_admin_auth)])
+@app.put("/api/skills", dependencies=[Depends(require_writer_perm("writer.skills_write"))])
 def save_skill(req: SkillUpsertReq):
     item = upsert_skill_preset(req.model_dump())
     return {"ok": True, "item": item}
 
 
-@app.post("/api/skills/deconstruct", dependencies=[Depends(verify_admin_auth)])
+@app.post("/api/skills/deconstruct", dependencies=[Depends(require_writer_perm("writer.ai_tools"))])
 def deconstruct_skill_job(req: DeconstructSkillReq, bg: BackgroundTasks):
     """Deconstruct 1~3 hit Fanqie sample chapters into a reusable custom Skill preset."""
 
@@ -784,7 +887,7 @@ def remove_book(book_id: int):
     return {"ok": True}
 
 
-@app.post("/api/books/{book_id}/cover", dependencies=[Depends(verify_admin_auth)])
+@app.post("/api/books/{book_id}/cover", dependencies=[Depends(require_writer_perm("writer.cover_render"))])
 def render_book_cover_endpoint(book_id: int, req: CoverRenderReq):
     b = get_book(book_id)
     if not b:
@@ -800,12 +903,12 @@ def render_book_cover_endpoint(book_id: int, req: CoverRenderReq):
 
 
 # Characters & Foreshadows
-@app.post("/api/books/{book_id}/characters", dependencies=[Depends(verify_admin_auth)])
+@app.post("/api/books/{book_id}/characters", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def add_character(book_id: int, req: CharacterReq):
     return {"ok": True, "item": upsert_character(book_id, req.model_dump())}
 
 
-@app.patch("/api/characters/{char_id}", dependencies=[Depends(verify_admin_auth)])
+@app.patch("/api/characters/{char_id}", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def edit_character(char_id: int, req: CharacterReq):
     item = update_character(char_id, req.model_dump(exclude_unset=True))
     if not item:
@@ -813,27 +916,27 @@ def edit_character(char_id: int, req: CharacterReq):
     return {"ok": True, "item": item}
 
 
-@app.delete("/api/characters/{char_id}", dependencies=[Depends(verify_admin_auth)])
+@app.delete("/api/characters/{char_id}", dependencies=[Depends(require_writer_perm("writer.delete_items"))])
 def remove_character(char_id: int):
     if not delete_character(char_id):
         raise HTTPException(status_code=404, detail="未找到该人物")
     return {"ok": True}
 
 
-@app.post("/api/books/{book_id}/foreshadows", dependencies=[Depends(verify_admin_auth)])
+@app.post("/api/books/{book_id}/foreshadows", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def add_foreshadow(book_id: int, req: ForeshadowReq):
     return {"ok": True, "item": create_foreshadow(book_id, req.model_dump())}
 
 
-@app.patch("/api/foreshadows/{fs_id}", dependencies=[Depends(verify_admin_auth)])
-def edit_foreshadow(fs_id: int, req: ForeshadowReq):
+@app.patch("/api/foreshadows/{fs_id}", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
+def edit_foreshadow(fs_id: int, req: ForeshadowPatchReq):
     item = update_foreshadow(fs_id, req.model_dump(exclude_unset=True))
     if not item:
         raise HTTPException(status_code=404, detail="未找到该伏笔")
     return {"ok": True, "item": item}
 
 
-@app.delete("/api/foreshadows/{fs_id}", dependencies=[Depends(verify_admin_auth)])
+@app.delete("/api/foreshadows/{fs_id}", dependencies=[Depends(require_writer_perm("writer.delete_items"))])
 def remove_foreshadow(fs_id: int):
     if not delete_foreshadow(fs_id):
         raise HTTPException(status_code=404, detail="未找到该伏笔")
@@ -841,20 +944,20 @@ def remove_foreshadow(fs_id: int):
 
 
 # Dual Timeline (Author Truth vs Reader Known)
-@app.post("/api/books/{book_id}/timeline", dependencies=[Depends(verify_admin_auth)])
+@app.post("/api/books/{book_id}/timeline", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def add_timeline_event_endpoint(book_id: int, req: TimelineEventReq):
     return {"ok": True, "item": create_timeline_event(book_id, req.model_dump())}
 
 
-@app.patch("/api/timeline/{ev_id}", dependencies=[Depends(verify_admin_auth)])
-def edit_timeline_event_endpoint(ev_id: int, req: TimelineEventReq):
+@app.patch("/api/timeline/{ev_id}", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
+def edit_timeline_event_endpoint(ev_id: int, req: TimelineEventPatchReq):
     item = update_timeline_event(ev_id, req.model_dump(exclude_unset=True))
     if not item:
         raise HTTPException(status_code=404, detail="未找到该时间线事件")
     return {"ok": True, "item": item}
 
 
-@app.delete("/api/timeline/{ev_id}", dependencies=[Depends(verify_admin_auth)])
+@app.delete("/api/timeline/{ev_id}", dependencies=[Depends(require_writer_perm("writer.delete_items"))])
 def remove_timeline_event_endpoint(ev_id: int):
     if not delete_timeline_event(ev_id):
         raise HTTPException(status_code=404, detail="未找到该时间线事件")
@@ -862,12 +965,12 @@ def remove_timeline_event_endpoint(ev_id: int):
 
 
 # Factions & World Map CRUD
-@app.post("/api/books/{book_id}/factions", dependencies=[Depends(verify_admin_auth)])
+@app.post("/api/books/{book_id}/factions", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def add_faction_endpoint(book_id: int, req: FactionReq):
     return {"ok": True, "item": upsert_faction(book_id, req.model_dump())}
 
 
-@app.patch("/api/factions/{faction_id}", dependencies=[Depends(verify_admin_auth)])
+@app.patch("/api/factions/{faction_id}", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def edit_faction_endpoint(faction_id: int, req: FactionReq):
     item = update_faction(faction_id, req.model_dump(exclude_unset=True))
     if not item:
@@ -875,7 +978,7 @@ def edit_faction_endpoint(faction_id: int, req: FactionReq):
     return {"ok": True, "item": item}
 
 
-@app.delete("/api/factions/{faction_id}", dependencies=[Depends(verify_admin_auth)])
+@app.delete("/api/factions/{faction_id}", dependencies=[Depends(require_writer_perm("writer.delete_items"))])
 def remove_faction_endpoint(faction_id: int):
     if not delete_faction(faction_id):
         raise HTTPException(status_code=404, detail="未找到该势力")
@@ -883,12 +986,12 @@ def remove_faction_endpoint(faction_id: int):
 
 
 # Volumes (Volume-Level Arc Planner) CRUD
-@app.post("/api/books/{book_id}/volumes", dependencies=[Depends(verify_admin_auth)])
+@app.post("/api/books/{book_id}/volumes", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def add_volume_endpoint(book_id: int, req: VolumeReq):
     return {"ok": True, "item": upsert_volume(book_id, req.model_dump())}
 
 
-@app.patch("/api/volumes/{vol_id}", dependencies=[Depends(verify_admin_auth)])
+@app.patch("/api/volumes/{vol_id}", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def edit_volume_endpoint(vol_id: int, req: VolumeReq):
     item = update_volume(vol_id, req.model_dump(exclude_unset=True))
     if not item:
@@ -896,7 +999,7 @@ def edit_volume_endpoint(vol_id: int, req: VolumeReq):
     return {"ok": True, "item": item}
 
 
-@app.delete("/api/volumes/{vol_id}", dependencies=[Depends(verify_admin_auth)])
+@app.delete("/api/volumes/{vol_id}", dependencies=[Depends(require_writer_perm("writer.delete_items"))])
 def remove_volume_endpoint(vol_id: int):
     if not delete_volume(vol_id):
         raise HTTPException(status_code=404, detail="未找到该卷纲")
@@ -1005,7 +1108,7 @@ def get_chapter_revisions_endpoint(chapter_id: int, limit: int = Query(default=2
     return {"items": list_chapter_revisions(chapter_id, limit=limit)}
 
 
-@app.post("/api/chapters/{chapter_id}/revisions/{rev_id}/rollback", dependencies=[Depends(verify_admin_auth)])
+@app.post("/api/chapters/{chapter_id}/revisions/{rev_id}/rollback", dependencies=[Depends(require_writer_perm("writer.revisions_rollback"))])
 def rollback_chapter_revision(chapter_id: int, rev_id: int):
     ch = get_chapter(chapter_id)
     if not ch:
@@ -1023,7 +1126,7 @@ def rollback_chapter_revision(chapter_id: int, rev_id: int):
     return {"ok": True, "item": updated, "quality_report": qr}
 
 
-@app.delete("/api/chapters/{chapter_id}", dependencies=[Depends(verify_admin_auth)])
+@app.delete("/api/chapters/{chapter_id}", dependencies=[Depends(require_writer_perm("writer.delete_items"))])
 def remove_chapter(chapter_id: int):
     if not delete_chapter(chapter_id):
         raise HTTPException(status_code=404, detail="未找到该章节")
@@ -1180,7 +1283,7 @@ def sync_chapter_state_job(chapter_id: int, bg: BackgroundTasks):
     return _enqueue_job(bg, "sync_state", f"正在提取第 {ch['chapter_no']} 章人物与伏笔变更...", _job)
 
 
-@app.post("/api/chapters/{chapter_id}/deep-review", dependencies=[Depends(verify_admin_auth)])
+@app.post("/api/chapters/{chapter_id}/deep-review", dependencies=[Depends(require_writer_perm("writer.ai_tools"))])
 def deep_review_chapter_job(chapter_id: int, bg: BackgroundTasks):
     """Run oh-story 3-Guard Multi-Role Deep Review (Consistency + Fanqie Pacing + Anti-AI Critic)."""
     ch = get_chapter(chapter_id)
@@ -1266,7 +1369,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
     }
 
 
-@app.post("/api/agent/books", dependencies=[Depends(verify_writer_auth)])
+@app.post("/api/agent/books", dependencies=[Depends(require_writer_perm("writer.books_write"))])
 def agent_create_book(req: AgentBookInitReq):
     """Allow Server Writing Agent to open/initialize a full book (Story Bible + volumes + factions + characters + foreshadows + initial outlines + cover)."""
     book = create_book(
@@ -1335,7 +1438,7 @@ def agent_create_book(req: AgentBookInitReq):
     }
 
 
-@app.patch("/api/agent/books/{book_id}", dependencies=[Depends(verify_writer_auth)])
+@app.patch("/api/agent/books/{book_id}", dependencies=[Depends(require_writer_perm("writer.books_write"))])
 def agent_patch_book(book_id: int, req: BookUpdateReq):
     """Allow Server Writing Agent to update Story Bible, blurb, tags, etc."""
     updated = update_book(book_id, req.model_dump(exclude_unset=True))
@@ -1344,42 +1447,42 @@ def agent_patch_book(book_id: int, req: BookUpdateReq):
     return {"ok": True, "item": updated}
 
 
-@app.post("/api/agent/books/{book_id}/characters", dependencies=[Depends(verify_writer_auth)])
+@app.post("/api/agent/books/{book_id}/characters", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def agent_upsert_character(book_id: int, req: CharacterReq):
     if not get_book(book_id):
         raise HTTPException(status_code=404, detail="未找到该书")
     return {"ok": True, "item": upsert_character(book_id, req.model_dump())}
 
 
-@app.post("/api/agent/books/{book_id}/factions", dependencies=[Depends(verify_writer_auth)])
+@app.post("/api/agent/books/{book_id}/factions", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def agent_upsert_faction(book_id: int, req: FactionReq):
     if not get_book(book_id):
         raise HTTPException(status_code=404, detail="未找到该书")
     return {"ok": True, "item": upsert_faction(book_id, req.model_dump())}
 
 
-@app.post("/api/agent/books/{book_id}/volumes", dependencies=[Depends(verify_writer_auth)])
+@app.post("/api/agent/books/{book_id}/volumes", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def agent_upsert_volume(book_id: int, req: VolumeReq):
     if not get_book(book_id):
         raise HTTPException(status_code=404, detail="未找到该书")
     return {"ok": True, "item": upsert_volume(book_id, req.model_dump())}
 
 
-@app.post("/api/agent/books/{book_id}/foreshadows", dependencies=[Depends(verify_writer_auth)])
+@app.post("/api/agent/books/{book_id}/foreshadows", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def agent_add_foreshadow(book_id: int, req: ForeshadowReq):
     if not get_book(book_id):
         raise HTTPException(status_code=404, detail="未找到该书")
     return {"ok": True, "item": create_foreshadow(book_id, req.model_dump())}
 
 
-@app.post("/api/agent/books/{book_id}/timeline", dependencies=[Depends(verify_writer_auth)])
+@app.post("/api/agent/books/{book_id}/timeline", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def agent_add_timeline(book_id: int, req: TimelineEventReq):
     if not get_book(book_id):
         raise HTTPException(status_code=404, detail="未找到该书")
     return {"ok": True, "item": create_timeline_event(book_id, req.model_dump())}
 
 
-@app.get("/api/agent/next-task", dependencies=[Depends(verify_writer_auth)])
+@app.get("/api/agent/next-task", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
 def agent_next_writing_task(
     book_id: Optional[int] = Query(default=None),
     meme_query: str = Query(default=""),
@@ -1391,7 +1494,7 @@ def agent_next_writing_task(
     return _assemble_agent_writing_pack(ch, meme_query=meme_query)
 
 
-@app.get("/api/agent/writing-pack/{chapter_id}", dependencies=[Depends(verify_writer_auth)])
+@app.get("/api/agent/writing-pack/{chapter_id}", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
 def agent_writing_pack_by_id(chapter_id: int, meme_query: str = Query(default="")):
     """Return full memory + Skill + meme-kb writing pack for a specific chapter ID."""
     ch = get_chapter(chapter_id)
@@ -1400,7 +1503,7 @@ def agent_writing_pack_by_id(chapter_id: int, meme_query: str = Query(default=""
     return _assemble_agent_writing_pack(ch, meme_query=meme_query)
 
 
-@app.post("/api/agent/submit-chapter/{chapter_id}", dependencies=[Depends(verify_writer_auth)])
+@app.post("/api/agent/submit-chapter/{chapter_id}", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
 def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
     """Server Writing Agent submits finished prose + optional state diff -> runs quality gate & updates memory DB."""
     ch = get_chapter(chapter_id)
@@ -1491,7 +1594,7 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
     }
 
 
-@app.post("/api/agent/books/{book_id}/chapters/batch-outlines", dependencies=[Depends(verify_writer_auth)])
+@app.post("/api/agent/books/{book_id}/chapters/batch-outlines", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
 def agent_batch_upsert_outlines(book_id: int, req: AgentBatchOutlinesReq):
     """Allow Server Writing Agent to directly upload/update planned chapter outlines."""
     if not get_book(book_id):
@@ -1542,7 +1645,7 @@ def export_book_zip(book_id: int):
     )
 
 
-@app.get("/api/chapters/queue", dependencies=[Depends(verify_publisher_auth)])
+@app.get("/api/chapters/queue", dependencies=[Depends(require_publisher_perm("publisher.queue_read"))])
 def get_publish_queue(
     status: str = Query(default="ready"),
     book_id: Optional[int] = Query(default=None),
@@ -1551,7 +1654,7 @@ def get_publish_queue(
     return {"items": query_publish_queue(status=status, book_id=book_id, limit=limit)}
 
 
-@app.get("/api/chapters/latest", dependencies=[Depends(verify_publisher_auth)])
+@app.get("/api/chapters/latest", dependencies=[Depends(require_publisher_perm("publisher.queue_read"))])
 def latest_chapter_for_agent(
     status: str = Query(default="ready", description="默认拉取下一章待发布 (ready) 章节"),
     book_id: Optional[int] = Query(default=None),
@@ -1563,7 +1666,7 @@ def latest_chapter_for_agent(
     return {"ok": True, "has_chapter": True, "item": items[0]}
 
 
-@app.post("/api/chapters/{chapter_id}/mark-published", dependencies=[Depends(verify_publisher_auth)])
+@app.post("/api/chapters/{chapter_id}/mark-published", dependencies=[Depends(require_publisher_perm("publisher.mark_published"))])
 def mark_chapter_published(chapter_id: int, req: MarkPublishedReq):
     """Allowed ONLY for Admin or external Publishing Agents using publisher_api_key to close the Fanqie upload loop."""
     updated = update_chapter(

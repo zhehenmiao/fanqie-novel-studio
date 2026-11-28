@@ -645,4 +645,73 @@ def test_matrix_scheduler_revisions_rollback_advanced_quality_and_pacing_alerts(
     assert "节奏与伏笔强制预警" in ch12_pack["memory_context"]
 
 
+def test_toggleable_agent_permissions_and_newly_opened_writer_endpoints(client: TestClient):
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put(
+        "/api/settings",
+        headers=admin_h,
+        json={"writer_api_key": "fnw_perm_test", "publisher_api_key": "fnp_perm_test"},
+    )
+    writer_h = {"Authorization": "Bearer fnw_perm_test"}
+    pub_h = {"Authorization": "Bearer fnp_perm_test"}
+
+    # 1. Inspect permission catalog via /api/agent/permissions
+    p_info = client.get("/api/agent/permissions", headers=writer_h).json()
+    assert p_info["permissions"]["writer.cover_render"] is True
+    assert p_info["permissions"]["writer.revisions_rollback"] is True
+    assert p_info["permissions"]["writer.skills_write"] is True
+    assert p_info["permissions"]["writer.delete_items"] is False
+    assert p_info["permissions"]["writer.ai_tools"] is False
+
+    # 2. Create book + timeline + foreshadow + 2 revisions
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "权限动态开关测试书",
+            "foreshadows": [{"title": "旧伏笔", "planted_chapter": 1}],
+            "chapters": [{"chapter_no": 1, "title": "第一章"}],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+    ch_id = bk["chapters"][0]["id"]
+    fs_id = bk["foreshadows"][0]["id"]
+    ev_id = client.post(
+        f"/api/agent/books/{bid}/timeline",
+        headers=writer_h,
+        json={"chapter_no": 1, "author_truth": "幕后BOSS是院长", "reader_known": "院长很和蔼", "revealed": False},
+    ).json()["item"]["id"]
+
+    # 3. Verify all 4 newly opened creative endpoints work by default for WRITER_API_KEY
+    assert client.post(f"/api/books/{bid}/cover", headers=writer_h, json={"cover_style": "xuanhuan_gold"}).status_code == 200
+    assert client.patch(f"/api/timeline/{ev_id}", headers=writer_h, json={"revealed": True}).json()["item"]["revealed"] is True
+    assert client.patch(f"/api/foreshadows/{fs_id}", headers=writer_h, json={"status": "resolved", "resolved_chapter": 1}).json()["item"]["status"] == "resolved"
+    assert client.put("/api/skills", headers=writer_h, json={"id": "agent_custom_1", "name": "Agent自创流派", "desc": "测试", "rules_markdown": "规则1"}).status_code == 200
+
+    client.post(f"/api/agent/submit-chapter/{ch_id}", headers=writer_h, json={"content": "版本A正文" * 20, "status": "draft"})
+    client.post(f"/api/agent/submit-chapter/{ch_id}", headers=writer_h, json={"content": "版本B正文" * 20, "status": "draft"})
+    rev_id = client.get(f"/api/chapters/{ch_id}/revisions", headers=writer_h).json()["items"][0]["id"]
+    assert client.post(f"/api/chapters/{ch_id}/revisions/{rev_id}/rollback", headers=writer_h).status_code == 200
+
+    # 4. Default-OFF dangerous permissions MUST return 403 for WRITER_API_KEY
+    assert client.delete(f"/api/foreshadows/{fs_id}", headers=writer_h).status_code == 403
+    assert client.post(f"/api/chapters/{ch_id}/deep-review", headers=writer_h).status_code == 403
+
+    # 5. Toggle writer.cover_render OFF and writer.delete_items ON via Settings -> takes effect immediately!
+    client.put(
+        "/api/settings",
+        headers=admin_h,
+        json={"agent_permissions": {"writer.cover_render": False, "writer.delete_items": True, "publisher.mark_published": False}},
+    )
+    assert client.post(f"/api/books/{bid}/cover", headers=writer_h, json={"cover_style": "urban_neon"}).status_code == 403
+    # Admin STILL retains full access even when Agent permission is unchecked!
+    assert client.post(f"/api/books/{bid}/cover", headers=admin_h, json={"cover_style": "urban_neon"}).status_code == 200
+    # Delete now works for writer since user ticked it ON
+    assert client.delete(f"/api/foreshadows/{fs_id}", headers=writer_h).status_code == 200
+    # Publisher mark-published is now blocked with 403 when unchecked!
+    assert client.post(f"/api/chapters/{ch_id}/mark-published", headers=pub_h, json={"published_url": "x"}).status_code == 403
+
+
+
 

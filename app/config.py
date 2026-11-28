@@ -243,3 +243,77 @@ COVER_STYLES: List[Dict[str, str]] = [
     {"id": "crimson_suspense", "name": "暗红悬疑（规则怪谈）", "desc": "深酒红暗影 + 警示黄条 + 高对比白字"},
     {"id": "pastel_sweet", "name": "清甜桃粉（女频吃瓜）", "desc": "暖白粉渐变 + 樱桃红标题 + 轻杂志边框"},
 ]
+
+# Fine-grained toggleable permission catalog for Writing Agent & Publishing Agent (configured in Settings UI)
+AGENT_PERMISSION_CATALOG: List[Dict[str, object]] = [
+    {
+        "id": "writer.books_write",
+        "role": "writer",
+        "default": True,
+        "label": "开新书 / 修改设定圣经与矩阵调度",
+        "endpoints": "POST /api/agent/books · PATCH /api/agent/books/{id}",
+    },
+    {
+        "id": "writer.memory_write",
+        "role": "writer",
+        "default": True,
+        "label": "维护卷纲 / 势力 / 人物 / 伏笔 / 双时间线（含标记已揭晓/已回收）",
+        "endpoints": "POST /api/agent/books/{id}/* · PATCH /api/characters|factions|volumes|foreshadows|timeline/{id}",
+    },
+    {
+        "id": "writer.chapters_write",
+        "role": "writer",
+        "default": True,
+        "label": "批量写细纲 / 拉取写作包 / 提交正文与质检入队",
+        "endpoints": "GET /api/agent/next-task · POST /api/agent/submit-chapter/{id} · batch-outlines",
+    },
+    {
+        "id": "writer.cover_render",
+        "role": "writer",
+        "default": True,
+        "label": "重绘 / 更换 600×800 番茄封面",
+        "endpoints": "POST /api/books/{id}/cover",
+    },
+    {
+        "id": "writer.revisions_rollback",
+        "role": "writer",
+        "default": True,
+        "label": "章节历史版本快照一键回滚",
+        "endpoints": "POST /api/chapters/{id}/revisions/{rev_id}/rollback",
+    },
+    {
+        "id": "writer.skills_write",
+        "role": "writer",
+        "default": True,
+        "label": "新建 / 更新自定义写作 Skill 规则模板",
+        "endpoints": "PUT /api/skills",
+    },
+    {
+        "id": "writer.ai_tools",
+        "role": "writer",
+        "default": False,
+        "label": "调用网页内置 DeepSeek 辅助（三守卫审稿 / 爆款拆书）",
+        "endpoints": "POST /api/chapters/{id}/deep-review · POST /api/skills/deconstruct",
+    },
+    {
+        "id": "writer.delete_items",
+        "role": "writer",
+        "default": False,
+        "label": "删除操作（删章节 / 删人物 / 删伏笔，慎开）",
+        "endpoints": "DELETE /api/chapters|characters|factions|volumes|foreshadows|timeline/{id}",
+    },
+    {
+        "id": "publisher.queue_read",
+        "role": "publisher",
+        "default": True,
+        "label": "只读拉取待发番茄章节队列",
+        "endpoints": "GET /api/chapters/latest · GET /api/chapters/queue",
+    },
+    {
+        "id": "publisher.mark_published",
+        "role": "publisher",
+        "default": True,
+        "label": "回写章节已上传番茄状态",
+        "endpoints": "POST /api/chapters/{id}/mark-published",
+    },
+]
