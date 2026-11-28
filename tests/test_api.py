@@ -1,0 +1,648 @@
+import io
+from pathlib import Path
+from PIL import Image
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def client(tmp_path: Path, monkeypatch):
+    db_file = str(tmp_path / "test_novel_studio.db")
+    monkeypatch.setenv("DB_PATH", db_file)
+    monkeypatch.setenv("ADMIN_PASSWORD", "novelpass")
+
+    from app import config, cover
+    config.settings.DB_PATH = db_file
+    config.settings.ADMIN_PASSWORD = "novelpass"
+    cover.COVER_DIR = tmp_path / "covers"
+    cover.COVER_DIR.mkdir(parents=True, exist_ok=True)
+
+    from app.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+def test_health_ui_auth_and_settings(client: TestClient):
+    assert client.get("/api/health").status_code == 200
+    ui = client.get("/")
+    assert ui.status_code == 200
+    assert "番茄 AI 网文创作工作台" in ui.text
+
+    assert client.get("/api/books").status_code == 401
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    assert login.status_code == 200
+    headers = {"X-Admin-Token": login.json()["token"]}
+
+    # Verify default 4 Fanqie Skill presets exist
+    skills = client.get("/api/skills", headers=headers).json()["items"]
+    assert len(skills) >= 4
+    assert any(s["id"] == "fanqie_brainhole" for s in skills)
+
+    # Save dual-model + meme-kb bridge + Publishing Agent API key
+    upd = client.put(
+        "/api/settings",
+        headers=headers,
+        json={
+            "llm_api_key": "sk-test-novel-123456",
+            "llm_outline_model": "deepseek-reasoner",
+            "llm_write_model": "deepseek-chat",
+            "meme_kb_url": "https://meme.cgzhm.top",
+            "api_key": "fns_pub_agent_001",
+            "author_name": "阿喵冲浪日记",
+        },
+    )
+    assert upd.status_code == 200
+    s = upd.json()["settings"]
+    assert s["llm_configured"] is True
+    assert s["llm_outline_model"] == "deepseek-reasoner"
+    assert s["author_name"] == "阿喵冲浪日记"
+
+
+def test_full_fanqie_workflow_wizard_meme_bridge_write_sync_revise_and_agent_queue(client: TestClient, monkeypatch):
+    from app import main
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    headers = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=headers, json={"api_key": "fns_agent_key_99"})
+
+    # 1. Mock AI Book Wizard -> creates book, Bible, characters, foreshadows, initial outlines, & 600x800 cover
+    monkeypatch.setattr(
+        main,
+        "generate_book_blueprint",
+        lambda **kwargs: {
+            "title": "宗门全员内卷，我靠吐槽成仙",
+            "alt_titles": ["绑定反内卷系统后我直接躺平飞升"],
+            "blurb": "社畜陈默穿成修仙宗门杂役，只要当众拆穿长老画饼就能暴涨修为！",
+            "tags": ["玄幻脑洞", "系统", "反内卷", "沙雕爽文"],
+            "story_bible": "境界：炼气→筑基→金丹。金手指：反内卷吐槽系统，让对手破防即可获得吐槽点兑换修为。",
+            "golden_three_eval": "92分：开篇300字冲突明确，反内卷设定极具番茄爽感。",
+            "characters": [
+                {"name": "陈默", "role": "主角", "realm_or_level": "炼气一层", "location": "外门杂役院", "personality": "嘴毒清醒反内卷"},
+                {"name": "王执事", "role": "反派", "realm_or_level": "炼气六层", "location": "外门杂役院", "personality": "爱画大饼"},
+            ],
+            "foreshadows": [
+                {"title": "残缺黑玉佩里的上古吐槽残魂", "details": "主角胸口玉佩在第一次吐槽时微微发烫", "planted_chapter": 1, "priority": "high"},
+            ],
+            "chapters": [
+                {
+                    "volume_no": 1, "volume_title": "第一卷 杂役反卷", "chapter_no": 1,
+                    "title": "长老画大饼，我当场算时薪",
+                    "scene_tags": ["社畜发疯", "装逼打脸"],
+                    "outline": "陈默穿越即遇王执事强迫通宵劈柴画大饼，激活反内卷系统当众拆台。",
+                    "hook_plan": "王执事气急败坏出手，陈默身上黑玉佩骤然亮起红光！",
+                },
+                {
+                    "volume_no": 1, "volume_title": "第一卷 杂役反卷", "chapter_no": 2,
+                    "title": "全宗门都听见我的吐槽弹幕",
+                    "scene_tags": ["吐槽无语", "震惊反转"],
+                    "outline": "系统升级，方圆百米众人突然都能听见陈默的心声吐槽。",
+                    "hook_plan": "高冷大师姐突然停步回头盯住陈默。",
+                },
+            ],
+        },
+    )
+
+    wiz = client.post(
+        "/api/books/init-wizard",
+        headers=headers,
+        json={"premise": "996社畜穿越修仙宗门绑定反内卷吐槽系统", "mode": "serial", "genre": "玄幻修仙", "cover_style": "xuanhuan_gold"},
+    )
+    assert wiz.status_code == 200
+    st = client.get(f"/api/tasks/status/{wiz.json()['job_id']}", headers=headers).json()
+    assert st["status"] == "success"
+    book_id = st["result"]["book"]["id"]
+
+    # Verify 600x800 (3:4) Fanqie cover was auto-generated
+    detail = client.get(f"/api/books/{book_id}", headers=headers).json()
+    assert detail["book"]["title"] == "宗门全员内卷，我靠吐槽成仙"
+    assert len(detail["characters"]) == 2
+    assert len(detail["foreshadows"]) == 1
+    assert len(detail["chapters"]) == 2
+    cov_resp = client.get(detail["book"]["cover_url"])
+    assert cov_resp.status_code == 200
+    assert Image.open(io.BytesIO(cov_resp.content)).size == (600, 800)
+
+    # 2. Mock meme-kb bridge + chapter writer + state diff extractor
+    ch1_id = detail["chapters"][0]["id"]
+    monkeypatch.setattr(
+        main,
+        "fetch_memes_for_chapter",
+        lambda **kwargs: {
+            "source": "meme-kb",
+            "cooled_count": 0,
+            "items": [{"term": "草台班子", "meaning": "表面高大上实则糊弄", "example_dialogue": "这宗门就是草台班子", "source_type": "classic"}],
+        },
+    )
+    varied_blocks = (
+        "陈默当着全场几十名外门弟子的面，掰着手指头算起灵石时薪，连厨房打杂的灵米补贴都没放过。\n\n"
+        "围观的外门弟子先是一愣，随即有人没忍住噗嗤笑出声，场面一下子热闹得像菜市场。\n\n"
+        "王执事的脸从铁青涨到猪肝色，袖子底下的手抖得连传音符都差点捏碎。\n\n"
+        "“都给我闭嘴！谁再起哄，本月灵石全扣！”大嗓门回荡在柴房院子里，却压不住暗地里的窃窃私语。\n\n"
+    )
+    sample_prose = (
+        "王执事背着手站在柴房门口，唾沫横飞地画着大饼。\n\n"
+        "“陈默啊，宗门不会亏待努力的弟子，今晚这三千斤灵木劈完，明年大比说不定有你的名额！”\n\n"
+        "陈默低头看了看自己磨出血泡的手掌，心底直接笑出声：合着这修仙大宗也是个草台班子？\n\n"
+        + (varied_blocks * 12)
+        + "就在王执事暴怒拍出一掌的瞬间，陈默胸口那枚黑玉佩骤然烫得吓人，一道金色弹幕轰然炸开在半空——\n\n"
+        "“叮！检测到高浓度画饼，宿主成功触发暴击，修为直升炼气三层！”"
+    )
+    monkeypatch.setattr(
+        main,
+        "write_chapter_with_memory",
+        lambda **kwargs: {"title": "长老画大饼，我当场算时薪", "content": sample_prose, "used_meme_terms": ["草台班子"]},
+    )
+    monkeypatch.setattr(
+        main,
+        "extract_chapter_state_diff",
+        lambda **kwargs: {
+            "summary": "陈默在杂役院当众拆穿王执事画大饼，激活反内卷系统暴涨至炼气三层，黑玉佩异动。",
+            "character_updates": [
+                {"name": "陈默", "role": "主角", "realm_or_level": "炼气三层", "location": "外门杂役院", "items_or_abilities": "反内卷吐槽系统、黑玉佩"},
+            ],
+            "new_foreshadows": [{"title": "高空金色弹幕惊动执法堂", "details": "执法堂长老感应到异常灵气波动", "priority": "high"}],
+            "resolved_foreshadows": ["残缺黑玉佩里的上古吐槽残魂"],
+        },
+    )
+
+    wr = client.post(f"/api/chapters/{ch1_id}/write", headers=headers, json={"auto_sync_state": True, "auto_ready": True})
+    assert wr.status_code == 200
+    wr_st = client.get(f"/api/tasks/status/{wr.json()['job_id']}", headers=headers).json()
+    assert wr_st["status"] == "success"
+    ch1 = wr_st["result"]["chapter"]
+    assert ch1["word_count"] >= 2000
+    assert ch1["quality_report"]["level"] == "green"
+    assert ch1["used_meme_terms"] == ["草台班子"]
+
+    # Verify post-chapter state auto-writeback updated character realm & resolved/added foreshadows!
+    detail_after = client.get(f"/api/books/{book_id}", headers=headers).json()
+    protag = next(c for c in detail_after["characters"] if c["name"] == "陈默")
+    assert protag["realm_or_level"] == "炼气三层"
+    assert any(f["title"] == "高空金色弹幕惊动执法堂" and f["status"] == "open" for f in detail_after["foreshadows"])
+    assert any("黑玉佩" in f["title"] and f["status"] == "resolved" for f in detail_after["foreshadows"])
+
+    # Verify book-level meme cooldown excludes '草台班子' for Chapter 2!
+    from app.db import get_book_recent_used_memes
+    cooled = get_book_recent_used_memes(book_id=book_id, last_n_chapters=15, exclude_chapter_no=2)
+    assert "草台班子" in cooled
+
+    # 3. Verify quality gate catches AI webnovel clichés & revise endpoint polishes it
+    from app.writer import evaluate_chapter_quality
+    bad_q = evaluate_chapter_quality(
+        {"content": "命运的齿轮开始转动，他深邃的眼眸里闪过一丝精光，嘴角勾起一抹不易察觉的弧度，空气仿佛凝固。"},
+        detail_after["book"],
+    )
+    assert bad_q["level"] == "yellow"
+    assert len(bad_q["ai_cliches_found"]) >= 3
+
+    # 4. Verify TXT & ZIP export
+    txt = client.get(f"/api/books/{book_id}/export/txt", headers=headers)
+    assert txt.status_code == 200 and "第1章" in txt.text
+    z = client.get(f"/api/books/{book_id}/export/zip", headers=headers)
+    assert z.status_code == 200 and z.content[:2] == b"PK"
+
+    # 5. Verify Fanqie Publishing Agent Queue API with Bearer API_KEY + online backup
+    agent_headers = {"Authorization": "Bearer fns_agent_key_99"}
+    latest = client.get("/api/chapters/latest?status=ready", headers=agent_headers).json()
+    assert latest["has_chapter"] is True
+    assert latest["item"]["id"] == ch1_id
+    assert latest["item"]["book_title"] == "宗门全员内卷，我靠吐槽成仙"
+
+    mk = client.post(
+        f"/api/chapters/{ch1_id}/mark-published",
+        headers=agent_headers,
+        json={"published_url": "https://fanqienovel.com/draft/1"},
+    )
+    assert mk.status_code == 200 and mk.json()["item"]["status"] == "published"
+    assert client.get("/api/chapters/latest?status=ready", headers=agent_headers).json()["has_chapter"] is False
+
+    bk = client.post("/api/maintenance/backup", headers=headers)
+    assert bk.status_code == 200 and bk.json()["backup"]["kept_count"] >= 1
+
+
+def test_server_agent_writing_loop_dual_timeline_deconstruct_and_deep_review(client: TestClient, monkeypatch):
+    from app import main
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"api_key": "fns_writer_agent_88"})
+    agent_h = {"Authorization": "Bearer fns_writer_agent_88"}
+
+    # 1. Create book & add Dual Timeline secret (Author Truth vs Reader Known)
+    b = client.post(
+        "/api/books",
+        headers=admin_h,
+        json={"title": "诡异规则：我靠吐槽破局", "genre": "规则怪谈", "mode": "serial"},
+    ).json()["item"]
+    book_id = b["id"]
+
+    tl = client.post(
+        f"/api/books/{book_id}/timeline",
+        headers=admin_h,
+        json={
+            "chapter_no": 1,
+            "in_world_time": "第一夜零点",
+            "reader_known": "宿管阿姨贴了三条禁止照镜子的规则",
+            "author_truth": "宿管阿姨本身就是镜中世界逃出来的伪人，真正危险的是床底",
+            "revealed": False,
+        },
+    )
+    assert tl.status_code == 200
+
+    # 2. Server Agent batch-creates chapter outlines directly (no built-in DeepSeek required!)
+    bo = client.post(
+        f"/api/agent/books/{book_id}/chapters/batch-outlines",
+        headers=agent_h,
+        json={
+            "chapters": [
+                {
+                    "chapter_no": 1,
+                    "title": "宿舍门后的第三条规则",
+                    "scene_tags": ["吐槽无语", "震惊反转"],
+                    "outline": "主角半夜醒来看到血红纸条，发现规则自相矛盾。",
+                    "hook_plan": "门外响起宿管阿姨温柔的敲门声。",
+                }
+            ]
+        },
+    )
+    assert bo.status_code == 200 and bo.json()["count"] == 1
+
+    # 3. Server Agent pulls next writing task -> gets full memory pack including Dual Timeline & memes!
+    monkeypatch.setattr(
+        main,
+        "fetch_memes_for_chapter",
+        lambda **kwargs: {
+            "source": "meme-kb",
+            "cooled_count": 0,
+            "items": [{"term": "这很难评", "meaning": "委婉吐槽离谱", "example_dialogue": "这规则说实话很难评", "source_type": "classic"}],
+        },
+    )
+    task = client.get(f"/api/agent/next-task?book_id={book_id}", headers=agent_h).json()
+    assert task["has_task"] is True
+    assert "严禁提前泄底" in task["memory_context"]
+    assert "镜中世界逃出来的伪人" in task["memory_context"]
+    assert task["memes"][0]["term"] == "这很难评"
+    assert len(task["banned_cliches"]) >= 30
+    ch_id = task["chapter"]["id"]
+
+    # 4. Server Agent submits finished chapter + state updates -> quality gate runs & memory DB updates!
+    varied_horror = (
+        "林舟蹲下身检查门锁划痕，顺手把不锈钢水杯挪到桌角当警戒线。\n\n"
+        "走廊里的脚步声一停一顿，像是拖着一只灌满湿泥的旧麻袋在瓷砖上慢慢磨蹭。\n\n"
+        "窗外的路灯忽明忽暗，冷白色的光切过地板，把床脚的影子拉得又细又长。\n\n"
+        "“第三条说不许照镜子，可洗漱台正对着门缝，这设计简直离谱。”少年压低声音嘀咕了一句。\n\n"
+    )
+    clean_body = (
+        "凌晨零点整，宿舍门缝里塞进一张沾着水渍的红纸。\n\n"
+        "林舟眯着眼看完三条宿舍守则，忍不住在心底嘀咕：这宿管的逻辑漏洞比筛子还大，说实话这很难评。\n\n"
+        + (varied_horror * 16)
+        + "笃、笃、笃。\n\n门外忽然响起宿管阿姨笑吟吟的声音：“同学，你刚才是不是偷看床底了？”"
+    )
+    sub = client.post(
+        f"/api/agent/submit-chapter/{ch_id}",
+        headers=agent_h,
+        json={
+            "title": "宿舍门后的第三条规则",
+            "content": clean_body,
+            "used_meme_terms": ["这很难评"],
+            "summary": "林舟发现宿舍守则矛盾，布置水杯警戒，门外响起宿管诡异敲门声。",
+            "character_updates": [{"name": "林舟", "role": "主角", "location": "404宿舍", "items_or_abilities": "血红守则纸条"}],
+            "new_foreshadows": [{"title": "床底的抓痕来源", "details": "似乎有人从床底往外爬过", "priority": "high"}],
+            "timeline_event": {"in_world_time": "第一夜00:15", "reader_known": "门外宿管怀疑主角看了床底", "author_truth": "床底藏着上一任失踪室友的日记"},
+            "status": "ready",
+        },
+    )
+    assert sub.status_code == 200
+    s_data = sub.json()
+    assert s_data["quality_report"]["level"] == "green"
+    assert s_data["state_applied"]["chars_updated"] == 1
+    assert s_data["state_applied"]["fs_added"] == 1
+    assert s_data["state_applied"]["timeline_added"] == 1
+
+    # Verify next unwritten task is now empty (chapter 1 is already written & ready!)
+    assert client.get(f"/api/agent/next-task?book_id={book_id}", headers=agent_h).json()["has_task"] is False
+
+    # 5. Verify 3-Guard Deep Review & Hit Novel Deconstructor (mocked LLM)
+    monkeypatch.setattr(
+        main,
+        "deep_review_chapter",
+        lambda **kwargs: {
+            "overall_score": 93,
+            "verdict": "建议放行",
+            "consistency_issues": [],
+            "pacing_feedback": "开篇即给规则纸条，章尾敲门反转钩子极强。",
+            "ai_flavor_fixes": [],
+            "rewrite_instruction": "",
+        },
+    )
+    dr = client.post(f"/api/chapters/{ch_id}/deep-review", headers=admin_h)
+    assert dr.status_code == 200
+    dr_st = client.get(f"/api/tasks/status/{dr.json()['job_id']}", headers=admin_h).json()
+    assert dr_st["status"] == "success"
+    assert dr_st["result"]["review"]["overall_score"] == 93
+
+    monkeypatch.setattr(
+        main,
+        "deconstruct_reference_to_skill",
+        lambda **kwargs: {
+            "name": "🔥 拆书 · 快节奏规则怪谈流",
+            "desc": "短句压迫感 + 弹幕反差吐槽",
+            "rules_markdown": "1. 开篇直接亮规则纸条；2. 每500字埋一个逻辑破绽。",
+        },
+    )
+    dc = client.post(
+        "/api/skills/deconstruct",
+        headers=admin_h,
+        json={"sample_text": "这是一段用于测试爆款拆书提炼功能的番茄参考样章文本，包含紧凑对话与反转悬念。" * 5, "genre_hint": "规则怪谈"},
+    )
+    assert dc.status_code == 200
+    dc_st = client.get(f"/api/tasks/status/{dc.json()['job_id']}", headers=admin_h).json()
+    assert dc_st["status"] == "success"
+    assert "拆书" in dc_st["result"]["skill"]["name"]
+
+
+def test_dual_agent_rbac_isolation_factions_volumes_and_banned_names(client: TestClient, monkeypatch):
+    from app import main
+    from app.config import BANNED_OVERUSED_NAMES
+
+    assert "林凡" in BANNED_OVERUSED_NAMES and "叶凡" in BANNED_OVERUSED_NAMES and "苏清雪" in BANNED_OVERUSED_NAMES
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+
+    # Configure strictly separated writer_api_key vs publisher_api_key
+    upd = client.put(
+        "/api/settings",
+        headers=admin_h,
+        json={
+            "writer_api_key": "fnw_secret_writer_only",
+            "publisher_api_key": "fnp_secret_pub_only",
+        },
+    )
+    assert upd.status_code == 200
+    st = upd.json()["settings"]
+    assert st["writer_api_key_configured"] is True
+    assert st["publisher_api_key_configured"] is True
+
+    writer_h = {"Authorization": "Bearer fnw_secret_writer_only"}
+    pub_h = {"Authorization": "Bearer fnp_secret_pub_only"}
+
+    # 1. Publishing Agent CANNOT open books, alter settings, or pull/submit writing tasks (must get 401!)
+    assert client.post("/api/agent/books", headers=pub_h, json={"title": "越权开书"}).status_code == 401
+    assert client.get("/api/agent/next-task", headers=pub_h).status_code == 401
+    assert client.put("/api/settings", headers=pub_h, json={"author_name": "hacked"}).status_code == 401
+
+    # 2. Writing Agent CAN open a full book with volumes + factions + characters + outlines!
+    created = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "修仙界唯一不卷的摸鱼仙尊",
+            "genre": "玄幻修仙",
+            "story_bible": "境界：炼气→筑基→金丹。金手指：反内卷摸鱼值系统。",
+            "volumes": [
+                {
+                    "volume_no": 1,
+                    "title": "外门摸鱼风暴",
+                    "target_words": 100000,
+                    "main_map": "玄天宗外门灵田",
+                    "main_boss": "内卷堂首座周严",
+                    "goal": "靠摸鱼反卷晋升内门",
+                    "climax": "外门大比当众躺赢打脸周严",
+                }
+            ],
+            "factions": [
+                {
+                    "name": "玄天宗内卷堂",
+                    "kind": "宗门机构",
+                    "leaders": "周严",
+                    "territory": "外门东峰",
+                    "resources": "下品灵石矿",
+                    "relation": "敌对",
+                }
+            ],
+            "characters": [
+                {"name": "沈砚", "role": "主角", "realm_or_level": "炼气二层", "location": "灵田茅屋"}
+            ],
+            "chapters": [
+                {
+                    "volume_no": 1,
+                    "volume_title": "第一卷 外门摸鱼风暴",
+                    "chapter_no": 1,
+                    "title": "周执事催我通宵种灵米",
+                    "scene_tags": ["社畜发疯"],
+                    "outline": "沈砚在灵田准点收工，周严带人强压加班。",
+                    "hook_plan": "沈砚收工打卡瞬间，天降摸鱼功德金光！",
+                }
+            ],
+        },
+    )
+    assert created.status_code == 200
+    c_data = created.json()
+    book_id = c_data["book"]["id"]
+    assert len(c_data["volumes"]) == 1
+    assert len(c_data["factions"]) == 1
+    assert c_data["book"]["cover_url"].startswith("/api/covers/")
+
+    # Writing Agent can also upsert extra faction & volume directly, but CANNOT edit system settings
+    assert client.put("/api/settings", headers=writer_h, json={"author_name": "nope"}).status_code == 401
+    add_fac = client.post(
+        f"/api/agent/books/{book_id}/factions",
+        headers=writer_h,
+        json={"name": "丹霞坊市", "kind": "商盟", "territory": "山脚坊市", "relation": "中立"},
+    )
+    assert add_fac.status_code == 200
+
+    # 3. Writing Agent pulls next-task -> memory_context MUST include active volume arc, factions, and banned_names!
+    monkeypatch.setattr(
+        main,
+        "fetch_memes_for_chapter",
+        lambda **kwargs: {"source": "fallback", "cooled_count": 0, "items": []},
+    )
+    pack = client.get(f"/api/agent/next-task?book_id={book_id}", headers=writer_h).json()
+    assert pack["has_task"] is True
+    assert "外门摸鱼风暴" in pack["memory_context"]
+    assert "玄天宗内卷堂" in pack["memory_context"]
+    assert "丹霞坊市" in pack["memory_context"]
+    assert "林凡" in pack["system_prompt"]
+    assert "林凡" in pack["banned_names"]
+    ch_id = pack["chapter"]["id"]
+
+    # 4. Publishing Agent CANNOT submit chapters (401); Writing Agent CAN submit & update faction state!
+    body_text = "夕阳西斜，沈砚准点把锄头往田埂上一插，拍了拍手上的灵土。\n\n" + (
+        "周严脸色铁青地冲过来大喊加练，沈砚反手掏出宗门律令逐条朗读，把周围几十名杂役看得目瞪口呆。\n\n" * 48
+    ) + "下一秒，一道璀璨金光轰然砸落在灵田中央——"
+
+    assert (
+        client.post(f"/api/agent/submit-chapter/{ch_id}", headers=pub_h, json={"content": body_text, "status": "ready"}).status_code
+        == 401
+    )
+    sub = client.post(
+        f"/api/agent/submit-chapter/{ch_id}",
+        headers=writer_h,
+        json={
+            "content": body_text,
+            "summary": "沈砚准点收工硬刚内卷堂周严，触发摸鱼功德金光。",
+            "faction_updates": [{"name": "玄天宗内卷堂", "relation": "死敌", "notes": "被沈砚当众驳了面子"}],
+            "status": "ready",
+        },
+    )
+    assert sub.status_code == 200
+    assert sub.json()["state_applied"]["factions_updated"] == 1
+
+    # 5. Writing Agent CANNOT call publisher endpoints (401)!
+    assert client.get("/api/chapters/latest?status=ready", headers=writer_h).status_code == 401
+    assert client.post(f"/api/chapters/{ch_id}/mark-published", headers=writer_h, json={"published_url": "x"}).status_code == 401
+
+    # 6. Publishing Agent CAN read ready queue & mark-published!
+    latest = client.get(f"/api/chapters/latest?status=ready&book_id={book_id}", headers=pub_h)
+    assert latest.status_code == 200 and latest.json()["has_chapter"] is True
+    assert latest.json()["item"]["id"] == ch_id
+
+    pub_ok = client.post(
+        f"/api/chapters/{ch_id}/mark-published",
+        headers=pub_h,
+        json={"published_url": "https://fanqienovel.com/draft/888"},
+    )
+    assert pub_ok.status_code == 200 and pub_ok.json()["item"]["status"] == "published"
+
+
+def test_matrix_scheduler_revisions_rollback_advanced_quality_and_pacing_alerts(client: TestClient, monkeypatch):
+    from app import main
+    from app.writer import evaluate_chapter_quality
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_matrix_key"})
+    writer_h = {"Authorization": "Bearer fnw_matrix_key"}
+
+    monkeypatch.setattr(
+        main,
+        "fetch_memes_for_chapter",
+        lambda **kwargs: {"source": "fallback", "cooled_count": 0, "items": []},
+    )
+
+    # 1. Multi-Book Matrix Scheduler: 3 books (A healthy, B paused P10, C low-buffer deficit)
+    book_a = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "A书_存稿健康",
+            "priority": 5,
+            "min_buffer_chapters": 1,
+            "chapters": [
+                {"chapter_no": 1, "title": "A第1章"},
+                {"chapter_no": 2, "title": "A第2章"},
+            ],
+        },
+    ).json()
+    # Submit chapter 1 of Book A as ready so Book A meets min_buffer_chapters=1
+    client.post(
+        f"/api/agent/submit-chapter/{book_a['chapters'][0]['id']}",
+        headers=writer_h,
+        json={"content": "充足存稿正文。" * 100, "status": "ready"},
+    )
+
+    # Book B: highest priority P10, 0 ready, BUT paused -> MUST be skipped!
+    client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "B书_已暂停测试",
+            "priority": 10,
+            "min_buffer_chapters": 6,
+            "paused": True,
+            "chapters": [{"chapter_no": 1, "title": "B第1章"}],
+        },
+    )
+
+    # Book C: active, 0 ready, min_buffer=6 -> MUST be dispatched FIRST!
+    book_c = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "C书_断更告急优先写",
+            "priority": 7,
+            "min_buffer_chapters": 6,
+            "daily_target_chapters": 2,
+            "foreshadows": [
+                {"title": "神秘青铜罗盘来历", "details": "主角穿越时带在身上", "planted_chapter": 1, "priority": "high"}
+            ],
+            "chapters": [
+                {"chapter_no": 1, "title": "C第1章"},
+                {"chapter_no": 2, "title": "C第2章"},
+                {"chapter_no": 3, "title": "C第3章"},
+                {"chapter_no": 12, "title": "C第12章"},
+            ],
+        },
+    ).json()
+    c_book_id = book_c["book"]["id"]
+    c_chs = book_c["chapters"]
+
+    overview = client.get("/api/matrix/overview", headers=admin_h).json()
+    assert overview["total_books"] == 3
+    assert overview["alert_count"] >= 1
+    assert overview["items"][0]["title"] == "C书_断更告急优先写"
+    assert overview["items"][0]["buffer_alert"] == "critical"
+
+    dispatched = client.get("/api/agent/next-task", headers=writer_h).json()
+    assert dispatched["has_task"] is True
+    assert dispatched["book"]["id"] == c_book_id
+    assert "存稿告急" in dispatched["dispatch_reason"]
+
+    # 2. Chapter Version Snapshots & One-Click Rollback
+    ch1_id = c_chs[0]["id"]
+    v1_text = "第一版精彩开篇正文，主角一脚踹开院门，全场瞬间鸦雀无声！\n\n" + ("灵田边的风吹得衣袂翻飞，围观杂役齐刷刷倒抽凉气。\n\n" * 10)
+    v2_text = "第二版被误改坏的正文内容，节奏拖沓。\n\n" + ("随便写的占位段。\n\n" * 10)
+    client.post(f"/api/agent/submit-chapter/{ch1_id}", headers=writer_h, json={"content": v1_text, "emotion_score": 0, "status": "draft"})
+    client.post(f"/api/agent/submit-chapter/{ch1_id}", headers=writer_h, json={"content": v2_text, "emotion_score": 0, "status": "draft"})
+
+    revs = client.get(f"/api/chapters/{ch1_id}/revisions", headers=admin_h).json()["items"]
+    assert len(revs) == 1
+    assert "第一版精彩开篇正文" in revs[0]["content"]
+
+    rb = client.post(f"/api/chapters/{ch1_id}/revisions/{revs[0]['id']}/rollback", headers=admin_h)
+    assert rb.status_code == 200
+    assert "第一版精彩开篇正文" in rb.json()["item"]["content"]
+    revs_after = client.get(f"/api/chapters/{ch1_id}/revisions", headers=admin_h).json()["items"]
+    assert len(revs_after) == 2 and revs_after[0]["source"] == "pre_rollback"
+
+    # 3. Advanced Quality Gate: monotone starts + cross-chapter tic repetition + banned cliché character names
+    prev_ch_mock = [
+        {"chapter_no": 1, "content": "对方瞳孔一缩，退后半步。"},
+        {"chapter_no": 2, "content": "掌门见状瞳孔一缩，拍案而起。"},
+    ]
+    bad_prose = (
+        "他走进院子看着林凡和苏清雪。\n\n"
+        "他抬手一挥，瞳孔一缩。\n\n"
+        "他继续往前走了两步。\n\n"
+        "他冷冷看着众人。\n\n"
+        "他站在原地一动不动。\n\n"
+        "他转头望向天边。"
+    )
+    q = evaluate_chapter_quality(
+        {"chapter_no": 3, "content": bad_prose},
+        {"mode": "serial"},
+        recent_chapters=prev_ch_mock,
+        known_character_names=["沈砚"],
+    )
+    assert q["level"] == "yellow"
+    assert len(q["monotone_starts"]) >= 1
+    assert any("瞳孔一缩" in t for t in q["repeated_tics"])
+    assert "林凡" in q["banned_names_found"] and "苏清雪" in q["banned_names_found"]
+
+    # 4. Flat 3-Chapter Pacing Red Alert + Overdue High-Priority Foreshadow Alert injected into Chapter 12!
+    for idx in (1, 2):
+        client.post(
+            f"/api/agent/submit-chapter/{c_chs[idx]['id']}",
+            headers=writer_h,
+            json={"content": "日常买菜走路喝茶的平淡过渡内容。" * 60, "emotion_score": 0, "status": "ready"},
+        )
+    ch12_pack = client.get(f"/api/agent/writing-pack/{c_chs[3]['id']}", headers=writer_h).json()
+    assert any("节奏红灯" in a for a in ch12_pack["pacing_alerts"])
+    assert any("伏笔超时提醒" in a for a in ch12_pack["pacing_alerts"])
+    assert len(ch12_pack["overdue_foreshadows"]) == 1
+    assert "节奏与伏笔强制预警" in ch12_pack["memory_context"]
+
+
+

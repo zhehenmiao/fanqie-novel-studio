@@ -1,0 +1,1600 @@
+"""FastAPI application for Fanqie AI Webnovel Writing Studio (fanqie-novel-studio)."""
+
+import hashlib
+import hmac
+import io
+import threading
+import uuid
+import zipfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from app.config import (
+    AI_WEBNOVEL_CLICHES,
+    BANNED_OVERUSED_NAMES,
+    BOOK_MODES,
+    CHAPTER_SCENES,
+    COVER_STYLES,
+    MEME_INTENSITY_LEVELS,
+    NOVEL_GENRES,
+    now_iso,
+    settings,
+)
+from app import cover as cover_mod
+from app.cover import generate_ai_cover, render_book_cover
+from app.db import (
+    add_task_log,
+    backup_database,
+    create_book,
+    create_foreshadow,
+    create_timeline_event,
+    delete_book,
+    delete_chapter,
+    delete_character,
+    delete_faction,
+    delete_foreshadow,
+    delete_timeline_event,
+    delete_volume,
+    get_all_app_settings,
+    get_book,
+    get_chapter,
+    get_chapter_revision,
+    get_matrix_overview,
+    get_next_unwritten_chapter,
+    get_skill_preset,
+    init_db,
+    list_books,
+    list_chapter_revisions,
+    list_chapters,
+    list_characters,
+    list_factions,
+    list_foreshadows,
+    list_skill_presets,
+    list_task_logs,
+    list_timeline_events,
+    list_volumes,
+    query_publish_queue,
+    save_chapter_revision,
+    set_app_settings,
+    update_book,
+    update_chapter,
+    update_character,
+    update_faction,
+    update_foreshadow,
+    update_timeline_event,
+    update_volume,
+    upsert_chapter,
+    upsert_character,
+    upsert_faction,
+    upsert_skill_preset,
+    upsert_volume,
+)
+from app.meme_bridge import fetch_memes_for_chapter, get_runtime_meme_kb_config, test_meme_kb_connection
+from app.writer import (
+    analyze_pacing_and_foreshadows,
+    apply_state_diff_to_db,
+    build_chapter_writing_prompts,
+    deconstruct_reference_to_skill,
+    deep_review_chapter,
+    estimate_chapter_emotion,
+    evaluate_chapter_quality,
+    extract_chapter_state_diff,
+    generate_book_blueprint,
+    generate_next_outlines,
+    get_runtime_llm_config,
+    normalize_fanqie_mobile_paragraphs,
+    revise_chapter_content,
+    test_llm_connection,
+    write_chapter_with_memory,
+)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _make_admin_token(password: str) -> str:
+    return hmac.new(password.encode("utf-8"), b"fanqie-novel-studio-v1", hashlib.sha256).hexdigest()
+
+
+def _get_runtime_keys() -> Dict[str, str]:
+    saved = get_all_app_settings()
+    legacy = (saved.get("api_key") or settings.API_KEY or "").strip()
+    writer = (saved.get("writer_api_key") or settings.WRITER_API_KEY or "").strip()
+    publisher = (saved.get("publisher_api_key") or settings.PUBLISHER_API_KEY or "").strip()
+    return {"legacy": legacy, "writer": writer, "publisher": publisher}
+
+
+def _mask_secret(val: str) -> str:
+    if not val:
+        return ""
+    if len(val) <= 8:
+        return "*" * len(val)
+    return f"{val[:4]}****{val[-4:]}"
+
+
+def _is_admin_credentials(x_admin_token: Optional[str], authorization: Optional[str]) -> bool:
+    if not settings.ADMIN_PASSWORD:
+        return True
+    expected = _make_admin_token(settings.ADMIN_PASSWORD)
+    if x_admin_token and hmac.compare_digest(x_admin_token, expected):
+        return True
+    if authorization and authorization.startswith("Bearer "):
+        bearer = authorization[7:].strip()
+        if hmac.compare_digest(bearer, settings.ADMIN_PASSWORD) or hmac.compare_digest(bearer, expected):
+            return True
+    return False
+
+
+def _extract_bearer(authorization: Optional[str]) -> str:
+    if authorization and authorization.startswith("Bearer "):
+        return authorization[7:].strip()
+    return ""
+
+
+def verify_read_auth(
+    x_admin_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> None:
+    """Safe read-only access: Admin OR Writing Agent OR Publishing Agent OR legacy API key."""
+    if _is_admin_credentials(x_admin_token, authorization):
+        return
+    bearer = _extract_bearer(authorization)
+    if bearer:
+        keys = _get_runtime_keys()
+        for k in (keys["writer"], keys["publisher"], keys["legacy"]):
+            if k and hmac.compare_digest(bearer, k):
+                return
+    raise HTTPException(status_code=401, detail="未登录或 API 凭证无效")
+
+
+def verify_writer_auth(
+    x_admin_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> None:
+    """Least-privilege auth for Server Writing Agent: Admin OR writer_api_key (falls back to legacy api_key only if writer_api_key is unset)."""
+    if _is_admin_credentials(x_admin_token, authorization):
+        return
+    bearer = _extract_bearer(authorization)
+    if bearer:
+        keys = _get_runtime_keys()
+        effective_writer = keys["writer"] or keys["legacy"]
+        if effective_writer and hmac.compare_digest(bearer, effective_writer):
+            return
+    raise HTTPException(status_code=401, detail="需要管理员或写稿 Agent 专用凭证 (writer_api_key)")
+
+
+def verify_publisher_auth(
+    x_admin_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> None:
+    """Least-privilege auth for Fanqie Publishing Agent: Admin OR publisher_api_key (falls back to legacy api_key only if publisher_api_key is unset)."""
+    if _is_admin_credentials(x_admin_token, authorization):
+        return
+    bearer = _extract_bearer(authorization)
+    if bearer:
+        keys = _get_runtime_keys()
+        effective_pub = keys["publisher"] or keys["legacy"]
+        if effective_pub and hmac.compare_digest(bearer, effective_pub):
+            return
+    raise HTTPException(status_code=401, detail="需要管理员或番茄发布 Agent 专用凭证 (publisher_api_key)")
+
+
+def verify_admin_auth(
+    x_admin_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> None:
+    if _is_admin_credentials(x_admin_token, authorization):
+        return
+    raise HTTPException(status_code=401, detail="需要管理员权限，请先登录")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(
+    title="番茄 AI 网文创作工作台",
+    description="专为番茄小说打造的 AI 网文 IDE：联动 meme-kb 热梗中台 + 防吃书长程记忆 + 去 AI 味质检门禁 + 发布队列 API。",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------- Background Job Runner (Prevents Cloudflare 524 Timeout) ----------
+
+_jobs_lock = threading.Lock()
+_jobs: Dict[str, Dict[str, Any]] = {}
+
+
+def _run_job(job_id: str, kind: str, fn: Callable[[], Dict[str, Any]]) -> None:
+    try:
+        res = fn()
+        ok = bool(res.get("ok", True))
+        with _jobs_lock:
+            _jobs[job_id] = {
+                "job_id": job_id,
+                "kind": kind,
+                "status": "success" if ok else "failed",
+                "summary": res.get("summary") or ("执行完成" if ok else "执行失败"),
+                "result": res,
+            }
+    except Exception as e:
+        with _jobs_lock:
+            _jobs[job_id] = {
+                "job_id": job_id,
+                "kind": kind,
+                "status": "failed",
+                "summary": f"任务执行失败：{e}",
+                "result": {"ok": False, "error": str(e)},
+            }
+
+
+def _enqueue_job(bg: BackgroundTasks, kind: str, start_summary: str, fn: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
+    job_id = uuid.uuid4().hex[:12]
+    with _jobs_lock:
+        _jobs[job_id] = {
+            "job_id": job_id,
+            "kind": kind,
+            "status": "running",
+            "summary": start_summary,
+            "result": None,
+        }
+        if len(_jobs) > 80:
+            oldest = next(iter(_jobs))
+            if oldest != job_id:
+                _jobs.pop(oldest, None)
+    bg.add_task(_run_job, job_id, kind, fn)
+    return {"ok": True, "accepted": True, "job_id": job_id, "status": "running", "summary": start_summary}
+
+
+# ---------- Pydantic Schemas ----------
+
+
+class LoginReq(BaseModel):
+    password: str
+
+
+class SettingsUpdateReq(BaseModel):
+    llm_api_key: Optional[str] = None
+    llm_base_url: Optional[str] = None
+    llm_outline_model: Optional[str] = None
+    llm_write_model: Optional[str] = None
+    meme_kb_url: Optional[str] = None
+    meme_kb_api_key: Optional[str] = None
+    writer_api_key: Optional[str] = None
+    publisher_api_key: Optional[str] = None
+    api_key: Optional[str] = None
+    author_name: Optional[str] = None
+    public_domain: Optional[str] = None
+    image_api_key: Optional[str] = None
+    image_base_url: Optional[str] = None
+    image_model: Optional[str] = None
+
+
+class SkillUpsertReq(BaseModel):
+    id: str = Field(..., min_length=1, max_length=40)
+    name: str = Field(..., min_length=1, max_length=60)
+    desc: str = ""
+    rules_markdown: str = ""
+
+
+class BookWizardReq(BaseModel):
+    premise: str = Field(..., min_length=5, max_length=2000)
+    mode: str = "serial"  # serial | short_story
+    genre: str = "都市脑洞"
+    skill_preset_id: str = "fanqie_brainhole"
+    meme_intensity: str = "medium"
+    target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
+    cover_style: str = "urban_neon"
+
+
+class BookCreateReq(BaseModel):
+    title: str = Field(..., min_length=1, max_length=60)
+    mode: str = "serial"
+    genre: str = "都市脑洞"
+    skill_preset_id: str = "fanqie_brainhole"
+    meme_intensity: str = "medium"
+    meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
+    target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
+    blurb: str = ""
+    tags: List[str] = Field(default_factory=list)
+    premise: str = ""
+    story_bible: str = ""
+    cover_style: str = "urban_neon"
+    priority: int = Field(default=5, ge=1, le=10)
+    daily_target_chapters: int = Field(default=2, ge=1, le=10)
+    min_buffer_chapters: int = Field(default=6, ge=0, le=100)
+    paused: bool = False
+
+
+class BookUpdateReq(BaseModel):
+    title: Optional[str] = None
+    alt_titles: Optional[List[str]] = None
+    mode: Optional[str] = None
+    genre: Optional[str] = None
+    skill_preset_id: Optional[str] = None
+    meme_intensity: Optional[str] = None
+    meme_cooldown_chapters: Optional[int] = Field(default=None, ge=0, le=100)
+    target_words_per_chapter: Optional[int] = Field(default=None, ge=1000, le=5000)
+    blurb: Optional[str] = None
+    tags: Optional[List[str]] = None
+    premise: Optional[str] = None
+    story_bible: Optional[str] = None
+    golden_three_eval: Optional[str] = None
+    cover_style: Optional[str] = None
+    status: Optional[str] = None
+    priority: Optional[int] = Field(default=None, ge=1, le=10)
+    daily_target_chapters: Optional[int] = Field(default=None, ge=1, le=10)
+    min_buffer_chapters: Optional[int] = Field(default=None, ge=0, le=100)
+    paused: Optional[bool] = None
+
+
+class CharacterReq(BaseModel):
+    name: str = Field(..., min_length=1, max_length=40)
+    role: str = "配角"
+    personality: str = ""
+    appearance: str = ""
+    realm_or_level: str = ""
+    location: str = ""
+    relationships: str = ""
+    items_or_abilities: str = ""
+    status: str = "活跃"
+    notes: str = ""
+
+
+class ForeshadowReq(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+    details: str = ""
+    planted_chapter: int = 1
+    resolved_chapter: int = 0
+    priority: str = "normal"
+    status: str = "open"
+
+
+class OutlineExpandReq(BaseModel):
+    count: int = Field(default=8, ge=1, le=20)
+    direction_hint: str = ""
+
+
+class ChapterCreateReq(BaseModel):
+    chapter_no: int = Field(..., ge=1)
+    volume_no: int = 1
+    volume_title: str = "第一卷"
+    title: str = Field(..., min_length=1, max_length=80)
+    scene_tags: List[str] = Field(default_factory=list)
+    outline: str = ""
+    hook_plan: str = ""
+    content: str = ""
+
+
+class ChapterUpdateReq(BaseModel):
+    volume_no: Optional[int] = None
+    volume_title: Optional[str] = None
+    title: Optional[str] = None
+    scene_tags: Optional[List[str]] = None
+    outline: Optional[str] = None
+    hook_plan: Optional[str] = None
+    content: Optional[str] = None
+    summary: Optional[str] = None
+    status: Optional[str] = None
+    published_url: Optional[str] = None
+    emotion_score: Optional[int] = Field(default=None, ge=-5, le=5)
+    emotion_note: Optional[str] = None
+
+
+class ChapterWriteReq(BaseModel):
+    extra_instruction: str = ""
+    auto_sync_state: bool = True
+    auto_ready: bool = False
+    meme_query: str = ""
+
+
+class ChapterReviseReq(BaseModel):
+    action: str = "polish"  # polish | expand | hook
+    extra_instruction: str = ""
+
+
+class CoverRenderReq(BaseModel):
+    cover_style: str = "urban_neon"
+    ai_prompt: str = ""
+
+
+class MarkPublishedReq(BaseModel):
+    published_url: str = ""
+
+
+class TimelineEventReq(BaseModel):
+    chapter_no: int = 1
+    in_world_time: str = ""
+    author_truth: str = Field(..., min_length=1, max_length=300)
+    reader_known: str = ""
+    revealed: bool = False
+
+
+class FactionReq(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    kind: str = "宗门/组织"
+    leaders: str = ""
+    territory: str = ""
+    resources: str = ""
+    relation: str = "中立"
+    notes: str = ""
+
+
+class VolumeReq(BaseModel):
+    volume_no: int = Field(default=1, ge=1)
+    title: str = Field(..., min_length=1, max_length=80)
+    target_words: int = Field(default=100000, ge=5000, le=2000000)
+    main_map: str = ""
+    main_boss: str = ""
+    goal: str = ""
+    climax: str = ""
+    status: str = "active"
+
+
+class AgentBookInitReq(BaseModel):
+    title: str = Field(..., min_length=1, max_length=60)
+    alt_titles: List[str] = Field(default_factory=list)
+    mode: str = "serial"
+    genre: str = "都市脑洞"
+    skill_preset_id: str = "fanqie_brainhole"
+    meme_intensity: str = "medium"
+    meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
+    target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
+    blurb: str = ""
+    tags: List[str] = Field(default_factory=list)
+    premise: str = ""
+    story_bible: str = ""
+    golden_three_eval: str = ""
+    cover_style: str = "urban_neon"
+    priority: int = Field(default=5, ge=1, le=10)
+    daily_target_chapters: int = Field(default=2, ge=1, le=10)
+    min_buffer_chapters: int = Field(default=6, ge=0, le=100)
+    paused: bool = False
+    volumes: List[Dict[str, Any]] = Field(default_factory=list)
+    factions: List[Dict[str, Any]] = Field(default_factory=list)
+    characters: List[Dict[str, Any]] = Field(default_factory=list)
+    foreshadows: List[Dict[str, Any]] = Field(default_factory=list)
+    chapters: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class DeconstructSkillReq(BaseModel):
+    sample_text: str = Field(..., min_length=80, max_length=15000)
+    skill_name: str = ""
+    genre_hint: str = ""
+
+
+class AgentSubmitChapterReq(BaseModel):
+    title: Optional[str] = None
+    content: str = Field(..., min_length=20)
+    used_meme_terms: List[str] = Field(default_factory=list)
+    summary: str = ""
+    character_updates: List[Dict[str, Any]] = Field(default_factory=list)
+    faction_updates: List[Dict[str, Any]] = Field(default_factory=list)
+    new_foreshadows: List[Dict[str, Any]] = Field(default_factory=list)
+    resolved_foreshadows: List[str] = Field(default_factory=list)
+    timeline_event: Optional[Dict[str, Any]] = None
+    status: str = "draft"  # draft | ready
+    emotion_score: Optional[int] = Field(default=None, ge=-5, le=5)
+    emotion_note: str = ""
+    auto_sync_state: bool = False  # If True and Agent omitted summary/updates, use built-in LLM to extract
+
+
+class AgentBatchOutlinesReq(BaseModel):
+    chapters: List[ChapterCreateReq] = Field(..., min_length=1)
+
+
+# ---------- Core & Meta Routes ----------
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/covers/{filename}", include_in_schema=False)
+def serve_cover(filename: str):
+    if "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="非法文件名")
+    p = cover_mod.COVER_DIR / filename
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="封面不存在")
+    return FileResponse(p, media_type="image/png")
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "service": "fanqie-novel-studio", "version": "1.0.0"}
+
+
+@app.post("/api/auth/login")
+def login(req: LoginReq):
+    if not settings.ADMIN_PASSWORD:
+        return {"ok": True, "token": "", "auth_required": False}
+    if not hmac.compare_digest(req.password, settings.ADMIN_PASSWORD):
+        raise HTTPException(status_code=401, detail="密码错误")
+    return {"ok": True, "token": _make_admin_token(settings.ADMIN_PASSWORD), "auth_required": True}
+
+
+@app.get("/api/meta")
+def meta():
+    llm_cfg = get_runtime_llm_config()
+    mkb_cfg = get_runtime_meme_kb_config()
+    return {
+        "book_modes": BOOK_MODES,
+        "novel_genres": NOVEL_GENRES,
+        "chapter_scenes": CHAPTER_SCENES,
+        "meme_intensity_levels": MEME_INTENSITY_LEVELS,
+        "cover_styles": COVER_STYLES,
+        "skill_presets": list_skill_presets(),
+        "auth_required": bool(settings.ADMIN_PASSWORD),
+        "llm_configured": bool(llm_cfg["api_key"]),
+        "outline_model": llm_cfg["outline_model"],
+        "write_model": llm_cfg["write_model"],
+        "meme_kb_url": mkb_cfg["url"],
+    }
+
+
+# ---------- Settings & Skills ----------
+
+
+@app.get("/api/settings", dependencies=[Depends(verify_admin_auth)])
+def read_settings():
+    saved = get_all_app_settings()
+    llm_cfg = get_runtime_llm_config()
+    mkb_cfg = get_runtime_meme_kb_config()
+    keys = _get_runtime_keys()
+    return {
+        "llm_configured": bool(llm_cfg["api_key"]),
+        "llm_api_key_masked": _mask_secret(llm_cfg["api_key"]),
+        "llm_base_url": llm_cfg["base_url"],
+        "llm_outline_model": llm_cfg["outline_model"],
+        "llm_write_model": llm_cfg["write_model"],
+        "meme_kb_url": mkb_cfg["url"],
+        "meme_kb_api_key_masked": _mask_secret(mkb_cfg["api_key"]),
+        "writer_api_key_configured": bool(keys["writer"]),
+        "writer_api_key_masked": _mask_secret(keys["writer"]),
+        "publisher_api_key_configured": bool(keys["publisher"]),
+        "publisher_api_key_masked": _mask_secret(keys["publisher"]),
+        "api_key_configured": bool(keys["legacy"]),
+        "api_key_masked": _mask_secret(keys["legacy"]),
+        "author_name": saved.get("author_name") or "阿喵冲浪日记",
+        "public_domain": saved.get("public_domain") or "novel.cgzhm.top",
+        "image_configured": bool(saved.get("image_api_key")),
+        "image_base_url": saved.get("image_base_url") or "https://api.siliconflow.cn/v1",
+        "image_model": saved.get("image_model") or "Kwai-Kolors/Kolors",
+    }
+
+
+@app.put("/api/settings", dependencies=[Depends(verify_admin_auth)])
+def update_settings(req: SettingsUpdateReq):
+    updates: Dict[str, str] = {}
+    for field in (
+        "llm_api_key", "llm_base_url", "llm_outline_model", "llm_write_model",
+        "meme_kb_url", "meme_kb_api_key", "writer_api_key", "publisher_api_key",
+        "api_key", "author_name", "public_domain",
+        "image_api_key", "image_base_url", "image_model",
+    ):
+        val = getattr(req, field)
+        if val is not None:
+            v = val.strip()
+            if field in ("llm_api_key", "meme_kb_api_key", "writer_api_key", "publisher_api_key", "api_key", "image_api_key") and not v:
+                continue
+            if field in ("llm_base_url", "meme_kb_url", "image_base_url"):
+                v = v.rstrip("/")
+            updates[field] = v
+    if updates:
+        set_app_settings(updates)
+    return {"ok": True, "settings": read_settings()}
+
+
+@app.post("/api/settings/test-llm", dependencies=[Depends(verify_admin_auth)])
+def test_llm():
+    try:
+        res = test_llm_connection()
+        return {"ok": True, "message": f"模型 {res['model']} 连通成功！"}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"模型连接失败：{e}")
+
+
+@app.post("/api/settings/test-meme-kb", dependencies=[Depends(verify_admin_auth)])
+def test_meme_kb():
+    res = test_meme_kb_connection()
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("message") or "连接失败")
+    return res
+
+
+@app.get("/api/skills", dependencies=[Depends(verify_read_auth)])
+def get_skills():
+    return {"items": list_skill_presets()}
+
+
+@app.put("/api/skills", dependencies=[Depends(verify_admin_auth)])
+def save_skill(req: SkillUpsertReq):
+    item = upsert_skill_preset(req.model_dump())
+    return {"ok": True, "item": item}
+
+
+@app.post("/api/skills/deconstruct", dependencies=[Depends(verify_admin_auth)])
+def deconstruct_skill_job(req: DeconstructSkillReq, bg: BackgroundTasks):
+    """Deconstruct 1~3 hit Fanqie sample chapters into a reusable custom Skill preset."""
+
+    def _job() -> Dict[str, Any]:
+        distilled = deconstruct_reference_to_skill(
+            sample_text=req.sample_text,
+            skill_name=req.skill_name,
+            genre_hint=req.genre_hint,
+        )
+        sid = f"custom_{uuid.uuid4().hex[:6]}"
+        saved = upsert_skill_preset({"id": sid, **distilled})
+        summary = f"拆书成功！已生成专属 Skill 模板「{saved['name']}」"
+        add_task_log("deconstruct_skill", "success", summary)
+        return {"ok": True, "summary": summary, "skill": saved}
+
+    return _enqueue_job(bg, "deconstruct_skill", "正在拆解爆款样章节奏、爽点与对话密度并提炼 Skill...", _job)
+
+
+# ---------- Books, Blueprint Wizard, Bible, Characters, Foreshadows ----------
+
+
+@app.get("/api/matrix/overview", dependencies=[Depends(verify_read_auth)])
+def matrix_overview():
+    """Multi-book matrix dashboard: stockpile buffers, urgency scores, and dispatch order."""
+    items = get_matrix_overview()
+    alert_count = sum(1 for b in items if b["buffer_alert"] in ("critical", "low"))
+    return {"items": items, "alert_count": alert_count, "total_books": len(items)}
+
+
+@app.get("/api/books", dependencies=[Depends(verify_read_auth)])
+def get_books_list():
+    return {"items": list_books()}
+
+
+@app.post("/api/books", dependencies=[Depends(verify_admin_auth)])
+def create_book_manual(req: BookCreateReq):
+    b = create_book(req.model_dump())
+    author = get_all_app_settings().get("author_name") or "阿喵冲浪日记"
+    cover_url = render_book_cover(b, style_id=b["cover_style"], author_name=author)
+    b = update_book(b["id"], {"cover_url": cover_url}) or b
+    return {"ok": True, "item": b}
+
+
+@app.post("/api/books/init-wizard", dependencies=[Depends(verify_admin_auth)])
+def init_book_wizard(req: BookWizardReq, bg: BackgroundTasks):
+    """Async AI book launch wizard: creates book + Bible + characters + foreshadows + initial outlines + cover."""
+
+    def _job() -> Dict[str, Any]:
+        preset = get_skill_preset(req.skill_preset_id)
+        skill_rules = preset["rules_markdown"] if preset else ""
+        bp = generate_book_blueprint(
+            premise=req.premise,
+            mode=req.mode,
+            genre=req.genre,
+            skill_rules=skill_rules,
+            meme_intensity=req.meme_intensity,
+            target_words=req.target_words_per_chapter,
+        )
+        book = create_book(
+            {
+                "title": bp.get("title") or "番茄新作",
+                "alt_titles": bp.get("alt_titles") or [],
+                "mode": req.mode,
+                "genre": req.genre,
+                "skill_preset_id": req.skill_preset_id,
+                "meme_intensity": req.meme_intensity,
+                "target_words_per_chapter": req.target_words_per_chapter,
+                "blurb": bp.get("blurb") or "",
+                "tags": bp.get("tags") or [],
+                "premise": req.premise,
+                "story_bible": bp.get("story_bible") or "",
+                "golden_three_eval": bp.get("golden_three_eval") or "",
+                "cover_style": req.cover_style,
+            }
+        )
+        author = get_all_app_settings().get("author_name") or "阿喵冲浪日记"
+        cover_url = render_book_cover(book, style_id=req.cover_style, author_name=author)
+        book = update_book(book["id"], {"cover_url": cover_url}) or book
+
+        for v in (bp.get("volumes") or []):
+            if isinstance(v, dict) and v.get("title"):
+                upsert_volume(book["id"], v)
+        for fac in (bp.get("factions") or []):
+            if isinstance(fac, dict) and fac.get("name"):
+                upsert_faction(book["id"], fac)
+        for c in (bp.get("characters") or []):
+            if isinstance(c, dict) and c.get("name"):
+                upsert_character(book["id"], c)
+        for f in (bp.get("foreshadows") or []):
+            if isinstance(f, dict) and f.get("title"):
+                create_foreshadow(book["id"], f)
+        ch_count = 0
+        for idx, ch in enumerate(bp.get("chapters") or [], 1):
+            if isinstance(ch, dict):
+                upsert_chapter(
+                    book["id"],
+                    {
+                        "volume_no": ch.get("volume_no", 1),
+                        "volume_title": ch.get("volume_title", "第一卷"),
+                        "chapter_no": ch.get("chapter_no", idx),
+                        "title": ch.get("title") or f"第{idx}章",
+                        "scene_tags": ch.get("scene_tags") or [],
+                        "outline": ch.get("outline") or "",
+                        "hook_plan": ch.get("hook_plan") or "",
+                        "status": "outline",
+                    },
+                )
+                ch_count += 1
+
+        book = get_book(book["id"]) or book
+        summary = f"立项完成：《{book['title']}》（已生成设定圣经、人物卡、伏笔与前 {ch_count} 章细纲 + 番茄封面）"
+        add_task_log("book_wizard", "success", summary)
+        return {"ok": True, "summary": summary, "book": book}
+
+    return _enqueue_job(bg, "book_wizard", "正在策划番茄爆款书名、设定圣经、人物卡与黄金三章细纲...", _job)
+
+
+@app.get("/api/books/{book_id}", dependencies=[Depends(verify_read_auth)])
+def get_book_detail(book_id: int):
+    b = get_book(book_id)
+    if not b:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    chapters = list_chapters(book_id)
+    foreshadows = list_foreshadows(book_id)
+    pacing = analyze_pacing_and_foreshadows(chapters, foreshadows)
+    return {
+        "book": b,
+        "volumes": list_volumes(book_id),
+        "factions": list_factions(book_id),
+        "characters": list_characters(book_id),
+        "foreshadows": foreshadows,
+        "timeline_events": list_timeline_events(book_id),
+        "chapters": chapters,
+        "pacing": pacing,
+    }
+
+
+@app.patch("/api/books/{book_id}", dependencies=[Depends(verify_admin_auth)])
+def patch_book(book_id: int, req: BookUpdateReq):
+    updated = update_book(book_id, req.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    return {"ok": True, "item": updated}
+
+
+@app.delete("/api/books/{book_id}", dependencies=[Depends(verify_admin_auth)])
+def remove_book(book_id: int):
+    if not delete_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    return {"ok": True}
+
+
+@app.post("/api/books/{book_id}/cover", dependencies=[Depends(verify_admin_auth)])
+def render_book_cover_endpoint(book_id: int, req: CoverRenderReq):
+    b = get_book(book_id)
+    if not b:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    author = get_all_app_settings().get("author_name") or "阿喵冲浪日记"
+    cover_url = None
+    if req.ai_prompt.strip():
+        cover_url = generate_ai_cover(b, req.ai_prompt.strip())
+    if not cover_url:
+        cover_url = render_book_cover(b, style_id=req.cover_style, author_name=author)
+    updated = update_book(book_id, {"cover_url": cover_url, "cover_style": req.cover_style})
+    return {"ok": True, "cover_url": cover_url, "item": updated}
+
+
+# Characters & Foreshadows
+@app.post("/api/books/{book_id}/characters", dependencies=[Depends(verify_admin_auth)])
+def add_character(book_id: int, req: CharacterReq):
+    return {"ok": True, "item": upsert_character(book_id, req.model_dump())}
+
+
+@app.patch("/api/characters/{char_id}", dependencies=[Depends(verify_admin_auth)])
+def edit_character(char_id: int, req: CharacterReq):
+    item = update_character(char_id, req.model_dump(exclude_unset=True))
+    if not item:
+        raise HTTPException(status_code=404, detail="未找到该人物")
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/characters/{char_id}", dependencies=[Depends(verify_admin_auth)])
+def remove_character(char_id: int):
+    if not delete_character(char_id):
+        raise HTTPException(status_code=404, detail="未找到该人物")
+    return {"ok": True}
+
+
+@app.post("/api/books/{book_id}/foreshadows", dependencies=[Depends(verify_admin_auth)])
+def add_foreshadow(book_id: int, req: ForeshadowReq):
+    return {"ok": True, "item": create_foreshadow(book_id, req.model_dump())}
+
+
+@app.patch("/api/foreshadows/{fs_id}", dependencies=[Depends(verify_admin_auth)])
+def edit_foreshadow(fs_id: int, req: ForeshadowReq):
+    item = update_foreshadow(fs_id, req.model_dump(exclude_unset=True))
+    if not item:
+        raise HTTPException(status_code=404, detail="未找到该伏笔")
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/foreshadows/{fs_id}", dependencies=[Depends(verify_admin_auth)])
+def remove_foreshadow(fs_id: int):
+    if not delete_foreshadow(fs_id):
+        raise HTTPException(status_code=404, detail="未找到该伏笔")
+    return {"ok": True}
+
+
+# Dual Timeline (Author Truth vs Reader Known)
+@app.post("/api/books/{book_id}/timeline", dependencies=[Depends(verify_admin_auth)])
+def add_timeline_event_endpoint(book_id: int, req: TimelineEventReq):
+    return {"ok": True, "item": create_timeline_event(book_id, req.model_dump())}
+
+
+@app.patch("/api/timeline/{ev_id}", dependencies=[Depends(verify_admin_auth)])
+def edit_timeline_event_endpoint(ev_id: int, req: TimelineEventReq):
+    item = update_timeline_event(ev_id, req.model_dump(exclude_unset=True))
+    if not item:
+        raise HTTPException(status_code=404, detail="未找到该时间线事件")
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/timeline/{ev_id}", dependencies=[Depends(verify_admin_auth)])
+def remove_timeline_event_endpoint(ev_id: int):
+    if not delete_timeline_event(ev_id):
+        raise HTTPException(status_code=404, detail="未找到该时间线事件")
+    return {"ok": True}
+
+
+# Factions & World Map CRUD
+@app.post("/api/books/{book_id}/factions", dependencies=[Depends(verify_admin_auth)])
+def add_faction_endpoint(book_id: int, req: FactionReq):
+    return {"ok": True, "item": upsert_faction(book_id, req.model_dump())}
+
+
+@app.patch("/api/factions/{faction_id}", dependencies=[Depends(verify_admin_auth)])
+def edit_faction_endpoint(faction_id: int, req: FactionReq):
+    item = update_faction(faction_id, req.model_dump(exclude_unset=True))
+    if not item:
+        raise HTTPException(status_code=404, detail="未找到该势力")
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/factions/{faction_id}", dependencies=[Depends(verify_admin_auth)])
+def remove_faction_endpoint(faction_id: int):
+    if not delete_faction(faction_id):
+        raise HTTPException(status_code=404, detail="未找到该势力")
+    return {"ok": True}
+
+
+# Volumes (Volume-Level Arc Planner) CRUD
+@app.post("/api/books/{book_id}/volumes", dependencies=[Depends(verify_admin_auth)])
+def add_volume_endpoint(book_id: int, req: VolumeReq):
+    return {"ok": True, "item": upsert_volume(book_id, req.model_dump())}
+
+
+@app.patch("/api/volumes/{vol_id}", dependencies=[Depends(verify_admin_auth)])
+def edit_volume_endpoint(vol_id: int, req: VolumeReq):
+    item = update_volume(vol_id, req.model_dump(exclude_unset=True))
+    if not item:
+        raise HTTPException(status_code=404, detail="未找到该卷纲")
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/volumes/{vol_id}", dependencies=[Depends(verify_admin_auth)])
+def remove_volume_endpoint(vol_id: int):
+    if not delete_volume(vol_id):
+        raise HTTPException(status_code=404, detail="未找到该卷纲")
+    return {"ok": True}
+
+
+# ---------- Outlines, Meme Bridge Preview & Chapter Writing ----------
+
+
+@app.post("/api/books/{book_id}/outlines/generate", dependencies=[Depends(verify_admin_auth)])
+def expand_outlines(book_id: int, req: OutlineExpandReq, bg: BackgroundTasks):
+    book = get_book(book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到该书")
+
+    def _job() -> Dict[str, Any]:
+        preset = get_skill_preset(book["skill_preset_id"])
+        skill_rules = preset["rules_markdown"] if preset else ""
+        items = generate_next_outlines(
+            book=book,
+            chapters=list_chapters(book_id),
+            characters=list_characters(book_id),
+            foreshadows=list_foreshadows(book_id),
+            skill_rules=skill_rules,
+            count=req.count,
+            direction_hint=req.direction_hint,
+            timeline_events=list_timeline_events(book_id),
+            factions=list_factions(book_id),
+            volumes=list_volumes(book_id),
+        )
+        saved = [upsert_chapter(book_id, {**it, "status": "outline"}) for it in items]
+        summary = f"《{book['title']}》已续写 {len(saved)} 章细纲"
+        add_task_log("expand_outlines", "success", summary)
+        return {"ok": True, "summary": summary, "chapters": saved}
+
+    return _enqueue_job(bg, "expand_outlines", f"正在续写接下来 {req.count} 章番茄爽点细纲...", _job)
+
+
+@app.get("/api/books/{book_id}/memes/preview", dependencies=[Depends(verify_read_auth)])
+def preview_memes_for_book(
+    book_id: int,
+    scenes: str = Query(default="", description="逗号分隔场景标签"),
+    q: str = Query(default=""),
+    chapter_no: int = Query(default=0),
+):
+    book = get_book(book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    scene_list = [s.strip() for s in scenes.split(",") if s.strip()]
+    return fetch_memes_for_chapter(
+        book_id=book_id,
+        genre=book["genre"],
+        scene_tags=scene_list,
+        query=q,
+        cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
+        current_chapter_no=chapter_no,
+    )
+
+
+def _evaluate_chapter_with_context(ch: Dict[str, Any], book: Dict[str, Any]) -> Dict[str, Any]:
+    bid = int(ch["book_id"])
+    recent_chs = [c for c in list_chapters(bid) if int(c["chapter_no"]) < int(ch["chapter_no"]) and c.get("content")]
+    known_names = [c["name"] for c in list_characters(bid)]
+    return evaluate_chapter_quality(ch, book, recent_chapters=recent_chs, known_character_names=known_names)
+
+
+@app.post("/api/books/{book_id}/chapters", dependencies=[Depends(verify_admin_auth)])
+def create_chapter_manual(book_id: int, req: ChapterCreateReq):
+    b = get_book(book_id)
+    if not b:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    ch = upsert_chapter(book_id, req.model_dump())
+    if ch.get("content"):
+        qr = _evaluate_chapter_with_context(ch, b)
+        em = estimate_chapter_emotion(ch["content"], ch.get("scene_tags"))
+        ch = update_chapter(ch["id"], {"quality_report": qr, "emotion_score": em}) or ch
+    return {"ok": True, "item": ch}
+
+
+@app.patch("/api/chapters/{chapter_id}", dependencies=[Depends(verify_admin_auth)])
+def edit_chapter(chapter_id: int, req: ChapterUpdateReq):
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    patch = req.model_dump(exclude_unset=True)
+    if patch.get("status") == "published":
+        patch["published_at"] = now_iso()
+    if "content" in patch and ch.get("content") and abs(len(str(patch["content"])) - len(str(ch["content"]))) >= 30:
+        save_chapter_revision(ch, source="manual", note="手动编辑前自动快照")
+    updated = update_chapter(chapter_id, patch)
+    if updated and "content" in patch:
+        b = get_book(updated["book_id"]) or {}
+        qr = _evaluate_chapter_with_context(updated, b)
+        extra_patch: Dict[str, Any] = {"quality_report": qr}
+        if "emotion_score" not in patch and not updated.get("emotion_score") and updated.get("content"):
+            extra_patch["emotion_score"] = estimate_chapter_emotion(updated["content"], updated.get("scene_tags"))
+        updated = update_chapter(chapter_id, extra_patch) or updated
+    return {"ok": True, "item": updated}
+
+
+@app.get("/api/chapters/{chapter_id}/revisions", dependencies=[Depends(verify_read_auth)])
+def get_chapter_revisions_endpoint(chapter_id: int, limit: int = Query(default=20, ge=1, le=50)):
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    return {"items": list_chapter_revisions(chapter_id, limit=limit)}
+
+
+@app.post("/api/chapters/{chapter_id}/revisions/{rev_id}/rollback", dependencies=[Depends(verify_admin_auth)])
+def rollback_chapter_revision(chapter_id: int, rev_id: int):
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    rev = get_chapter_revision(rev_id)
+    if not rev or int(rev["chapter_id"]) != int(chapter_id):
+        raise HTTPException(status_code=404, detail="未找到该历史版本快照")
+    if ch.get("content"):
+        save_chapter_revision(ch, source="pre_rollback", note=f"回滚至 #{rev_id} 前备份")
+    updated = update_chapter(chapter_id, {"title": rev["title"] or ch["title"], "content": rev["content"]}) or ch
+    b = get_book(updated["book_id"]) or {}
+    qr = _evaluate_chapter_with_context(updated, b)
+    updated = update_chapter(chapter_id, {"quality_report": qr}) or updated
+    add_task_log("rollback_chapter", "success", f"第 {updated['chapter_no']} 章已回滚至快照 #{rev_id}（{rev['created_at']}）")
+    return {"ok": True, "item": updated, "quality_report": qr}
+
+
+@app.delete("/api/chapters/{chapter_id}", dependencies=[Depends(verify_admin_auth)])
+def remove_chapter(chapter_id: int):
+    if not delete_chapter(chapter_id):
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    return {"ok": True}
+
+
+@app.post("/api/chapters/{chapter_id}/write", dependencies=[Depends(verify_admin_auth)])
+def write_chapter_job(chapter_id: int, req: ChapterWriteReq, bg: BackgroundTasks):
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    book = get_book(ch["book_id"])
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到所属书籍")
+
+    def _job() -> Dict[str, Any]:
+        preset = get_skill_preset(book["skill_preset_id"])
+        skill_rules = preset["rules_markdown"] if preset else ""
+        chapters = list_chapters(book["id"])
+        characters = list_characters(book["id"])
+        foreshadows = list_foreshadows(book["id"])
+        timeline_events = list_timeline_events(book["id"])
+        factions = list_factions(book["id"])
+        volumes = list_volumes(book["id"])
+
+        meme_res = fetch_memes_for_chapter(
+            book_id=book["id"],
+            genre=book["genre"],
+            scene_tags=ch.get("scene_tags") or [],
+            query=req.meme_query,
+            cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
+            current_chapter_no=int(ch["chapter_no"]),
+        )
+        gen = write_chapter_with_memory(
+            book=book,
+            chapter=ch,
+            chapters=chapters,
+            characters=characters,
+            foreshadows=foreshadows,
+            skill_rules=skill_rules,
+            memes=meme_res["items"],
+            timeline_events=timeline_events,
+            factions=factions,
+            volumes=volumes,
+            extra_instruction=req.extra_instruction,
+        )
+
+        if ch.get("content"):
+            save_chapter_revision(ch, source="ai_write", note="AI 重写本章前自动快照")
+        patch: Dict[str, Any] = {
+            "title": gen["title"],
+            "content": gen["content"],
+            "used_meme_terms": gen["used_meme_terms"],
+            "status": "ready" if req.auto_ready else "draft",
+        }
+        updated = update_chapter(chapter_id, patch) or ch
+        qr = _evaluate_chapter_with_context(updated, book)
+        sync_note = ""
+        state_diff: Dict[str, Any] = {}
+        if req.auto_sync_state and gen["content"]:
+            try:
+                state_diff = extract_chapter_state_diff(
+                    book=book,
+                    chapter=updated,
+                    content=gen["content"],
+                    characters=characters,
+                    foreshadows=foreshadows,
+                )
+                applied = apply_state_diff_to_db(book["id"], int(updated["chapter_no"]), state_diff)
+                sync_note = f"；记忆回写：人物 {applied['chars_updated']}、新伏笔 {applied['fs_added']}、回收 {applied['fs_resolved']}"
+            except Exception as e:
+                sync_note = f"（记忆回写跳过：{e}）"
+
+        em_score = state_diff.get("emotion_score")
+        if em_score is None:
+            em_score = estimate_chapter_emotion(gen["content"], updated.get("scene_tags"))
+        updated = update_chapter(
+            chapter_id,
+            {
+                "quality_report": qr,
+                "summary": str(state_diff.get("summary") or updated.get("summary") or ""),
+                "emotion_score": int(em_score),
+                "emotion_note": str(state_diff.get("emotion_note") or updated.get("emotion_note") or ""),
+                "state_diff": state_diff,
+            },
+        ) or updated
+
+        summary = (
+            f"第 {updated['chapter_no']} 章《{updated['title']}》成稿（{updated['word_count']} 字｜质检 {qr['score']} 分｜"
+            f"融梗 {len(updated.get('used_meme_terms') or [])} 个{sync_note}）"
+        )
+        add_task_log("write_chapter", "success", summary)
+        return {"ok": True, "summary": summary, "chapter": updated, "meme_source": meme_res["source"]}
+
+    return _enqueue_job(bg, "write_chapter", f"正在组装记忆与热梗库撰写第 {ch['chapter_no']} 章...", _job)
+
+
+@app.post("/api/chapters/{chapter_id}/revise", dependencies=[Depends(verify_admin_auth)])
+def revise_chapter_job(chapter_id: int, req: ChapterReviseReq, bg: BackgroundTasks):
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    book = get_book(ch["book_id"]) or {}
+    labels = {"polish": "去 AI 味精修", "expand": "细节扩写", "hook": "强化章尾钩子"}
+
+    def _job() -> Dict[str, Any]:
+        preset = get_skill_preset(book.get("skill_preset_id", ""))
+        skill_rules = preset["rules_markdown"] if preset else ""
+        new_content = revise_chapter_content(
+            book=book,
+            chapter=ch,
+            action=req.action,
+            skill_rules=skill_rules,
+            extra_instruction=req.extra_instruction,
+        )
+        if ch.get("content"):
+            save_chapter_revision(ch, source="ai_revise", note=f"{labels.get(req.action, req.action)}前自动快照")
+        updated = update_chapter(chapter_id, {"content": new_content}) or ch
+        qr = _evaluate_chapter_with_context(updated, book)
+        updated = update_chapter(chapter_id, {"quality_report": qr}) or updated
+        summary = f"第 {updated['chapter_no']} 章{labels.get(req.action, '润色')}完成（{updated['word_count']} 字｜质检 {qr['score']} 分）"
+        add_task_log("revise_chapter", "success", summary)
+        return {"ok": True, "summary": summary, "chapter": updated}
+
+    return _enqueue_job(bg, "revise_chapter", f"正在对第 {ch['chapter_no']} 章执行「{labels.get(req.action, req.action)}」...", _job)
+
+
+@app.post("/api/chapters/{chapter_id}/sync-state", dependencies=[Depends(verify_admin_auth)])
+def sync_chapter_state_job(chapter_id: int, bg: BackgroundTasks):
+    ch = get_chapter(chapter_id)
+    if not ch or not ch.get("content"):
+        raise HTTPException(status_code=400, detail="章节不存在或尚未有正文")
+    book = get_book(ch["book_id"])
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到所属书籍")
+
+    def _job() -> Dict[str, Any]:
+        diff = extract_chapter_state_diff(
+            book=book,
+            chapter=ch,
+            content=ch["content"],
+            characters=list_characters(book["id"]),
+            foreshadows=list_foreshadows(book["id"]),
+        )
+        applied = apply_state_diff_to_db(book["id"], int(ch["chapter_no"]), diff)
+        updated = update_chapter(
+            chapter_id,
+            {"summary": str(diff.get("summary") or ch.get("summary") or ""), "state_diff": diff},
+        )
+        summary = f"第 {ch['chapter_no']} 章记忆已同步：人物 {applied['chars_updated']}、新伏笔 {applied['fs_added']}、回收 {applied['fs_resolved']}"
+        add_task_log("sync_state", "success", summary)
+        return {"ok": True, "summary": summary, "chapter": updated, "applied": applied}
+
+    return _enqueue_job(bg, "sync_state", f"正在提取第 {ch['chapter_no']} 章人物与伏笔变更...", _job)
+
+
+@app.post("/api/chapters/{chapter_id}/deep-review", dependencies=[Depends(verify_admin_auth)])
+def deep_review_chapter_job(chapter_id: int, bg: BackgroundTasks):
+    """Run oh-story 3-Guard Multi-Role Deep Review (Consistency + Fanqie Pacing + Anti-AI Critic)."""
+    ch = get_chapter(chapter_id)
+    if not ch or not ch.get("content"):
+        raise HTTPException(status_code=400, detail="章节不存在或尚未有正文")
+    book = get_book(ch["book_id"])
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到所属书籍")
+
+    def _job() -> Dict[str, Any]:
+        review = deep_review_chapter(
+            book=book,
+            chapter=ch,
+            chapters=list_chapters(book["id"]),
+            characters=list_characters(book["id"]),
+            foreshadows=list_foreshadows(book["id"]),
+            timeline_events=list_timeline_events(book["id"]),
+            factions=list_factions(book["id"]),
+            volumes=list_volumes(book["id"]),
+        )
+        updated = update_chapter(chapter_id, {"deep_review": review})
+        summary = f"三守卫深度审稿完成：第 {ch['chapter_no']} 章综合 {review.get('overall_score', '-')} 分（{review.get('verdict', '已审')}）"
+        add_task_log("deep_review", "success", summary)
+        return {"ok": True, "summary": summary, "review": review, "chapter": updated}
+
+    return _enqueue_job(bg, "deep_review", f"三守卫联合审稿中（防吃书 + 番茄留存 + 去 AI 味）...", _job)
+
+
+# ---------- Server Writing Agent Full Protocol (Least-Privilege: verify_writer_auth) ----------
+
+
+def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Dict[str, Any]:
+    book = get_book(ch["book_id"])
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到所属书籍")
+    preset = get_skill_preset(book["skill_preset_id"])
+    skill_rules = preset["rules_markdown"] if preset else ""
+    chapters = list_chapters(book["id"])
+    characters = list_characters(book["id"])
+    foreshadows = list_foreshadows(book["id"])
+    timeline_events = list_timeline_events(book["id"])
+    factions = list_factions(book["id"])
+    volumes = list_volumes(book["id"])
+    meme_res = fetch_memes_for_chapter(
+        book_id=book["id"],
+        genre=book["genre"],
+        scene_tags=ch.get("scene_tags") or [],
+        query=meme_query,
+        cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
+        current_chapter_no=int(ch["chapter_no"]),
+    )
+    prompts = build_chapter_writing_prompts(
+        book=book,
+        chapter=ch,
+        chapters=chapters,
+        characters=characters,
+        foreshadows=foreshadows,
+        skill_rules=skill_rules,
+        memes=meme_res["items"],
+        timeline_events=timeline_events,
+        factions=factions,
+        volumes=volumes,
+    )
+    pacing = analyze_pacing_and_foreshadows(chapters, foreshadows, target_chapter_no=int(ch["chapter_no"]))
+    return {
+        "ok": True,
+        "has_task": True,
+        "dispatch_reason": ch.get("dispatch_reason") or "",
+        "book": book,
+        "chapter": ch,
+        "volumes": volumes,
+        "factions": factions,
+        "skill_rules": skill_rules,
+        "memory_context": prompts["memory_context"],
+        "pacing_alerts": pacing["pacing_alerts"],
+        "overdue_foreshadows": pacing["overdue_foreshadows"],
+        "memes": meme_res["items"],
+        "meme_source": meme_res["source"],
+        "banned_cliches": AI_WEBNOVEL_CLICHES,
+        "banned_names": BANNED_OVERUSED_NAMES,
+        "system_prompt": prompts["system_prompt"],
+        "user_prompt": prompts["user_prompt"],
+    }
+
+
+@app.post("/api/agent/books", dependencies=[Depends(verify_writer_auth)])
+def agent_create_book(req: AgentBookInitReq):
+    """Allow Server Writing Agent to open/initialize a full book (Story Bible + volumes + factions + characters + foreshadows + initial outlines + cover)."""
+    book = create_book(
+        {
+            "title": req.title,
+            "alt_titles": req.alt_titles,
+            "mode": req.mode,
+            "genre": req.genre,
+            "skill_preset_id": req.skill_preset_id,
+            "meme_intensity": req.meme_intensity,
+            "meme_cooldown_chapters": req.meme_cooldown_chapters,
+            "target_words_per_chapter": req.target_words_per_chapter,
+            "blurb": req.blurb,
+            "tags": req.tags,
+            "premise": req.premise,
+            "story_bible": req.story_bible,
+            "golden_three_eval": req.golden_three_eval,
+            "cover_style": req.cover_style,
+            "priority": req.priority,
+            "daily_target_chapters": req.daily_target_chapters,
+            "min_buffer_chapters": req.min_buffer_chapters,
+            "paused": req.paused,
+        }
+    )
+    author = get_all_app_settings().get("author_name") or "阿喵冲浪日记"
+    cover_url = render_book_cover(book, style_id=req.cover_style, author_name=author)
+    book = update_book(book["id"], {"cover_url": cover_url}) or book
+
+    for v in req.volumes:
+        if isinstance(v, dict) and v.get("title"):
+            upsert_volume(book["id"], v)
+    for fac in req.factions:
+        if isinstance(fac, dict) and fac.get("name"):
+            upsert_faction(book["id"], fac)
+    for c in req.characters:
+        if isinstance(c, dict) and c.get("name"):
+            upsert_character(book["id"], c)
+    for f in req.foreshadows:
+        if isinstance(f, dict) and f.get("title"):
+            create_foreshadow(book["id"], f)
+    for idx, ch in enumerate(req.chapters, 1):
+        if isinstance(ch, dict):
+            upsert_chapter(
+                book["id"],
+                {
+                    "volume_no": ch.get("volume_no", 1),
+                    "volume_title": ch.get("volume_title", "第一卷"),
+                    "chapter_no": ch.get("chapter_no", idx),
+                    "title": ch.get("title") or f"第{idx}章",
+                    "scene_tags": ch.get("scene_tags") or [],
+                    "outline": ch.get("outline") or "",
+                    "hook_plan": ch.get("hook_plan") or "",
+                    "status": "outline",
+                },
+            )
+    book = get_book(book["id"]) or book
+    add_task_log("agent_create_book", "success", f"[写稿 Agent 立项] 《{book['title']}》")
+    return {
+        "ok": True,
+        "book": book,
+        "volumes": list_volumes(book["id"]),
+        "factions": list_factions(book["id"]),
+        "characters": list_characters(book["id"]),
+        "foreshadows": list_foreshadows(book["id"]),
+        "chapters": list_chapters(book["id"]),
+    }
+
+
+@app.patch("/api/agent/books/{book_id}", dependencies=[Depends(verify_writer_auth)])
+def agent_patch_book(book_id: int, req: BookUpdateReq):
+    """Allow Server Writing Agent to update Story Bible, blurb, tags, etc."""
+    updated = update_book(book_id, req.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    return {"ok": True, "item": updated}
+
+
+@app.post("/api/agent/books/{book_id}/characters", dependencies=[Depends(verify_writer_auth)])
+def agent_upsert_character(book_id: int, req: CharacterReq):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    return {"ok": True, "item": upsert_character(book_id, req.model_dump())}
+
+
+@app.post("/api/agent/books/{book_id}/factions", dependencies=[Depends(verify_writer_auth)])
+def agent_upsert_faction(book_id: int, req: FactionReq):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    return {"ok": True, "item": upsert_faction(book_id, req.model_dump())}
+
+
+@app.post("/api/agent/books/{book_id}/volumes", dependencies=[Depends(verify_writer_auth)])
+def agent_upsert_volume(book_id: int, req: VolumeReq):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    return {"ok": True, "item": upsert_volume(book_id, req.model_dump())}
+
+
+@app.post("/api/agent/books/{book_id}/foreshadows", dependencies=[Depends(verify_writer_auth)])
+def agent_add_foreshadow(book_id: int, req: ForeshadowReq):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    return {"ok": True, "item": create_foreshadow(book_id, req.model_dump())}
+
+
+@app.post("/api/agent/books/{book_id}/timeline", dependencies=[Depends(verify_writer_auth)])
+def agent_add_timeline(book_id: int, req: TimelineEventReq):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    return {"ok": True, "item": create_timeline_event(book_id, req.model_dump())}
+
+
+@app.get("/api/agent/next-task", dependencies=[Depends(verify_writer_auth)])
+def agent_next_writing_task(
+    book_id: Optional[int] = Query(default=None),
+    meme_query: str = Query(default=""),
+):
+    """Single-call endpoint for external Server Writing Agents: returns the next unwritten chapter + full memory & meme pack."""
+    ch = get_next_unwritten_chapter(book_id=book_id)
+    if not ch:
+        return {"ok": True, "has_task": False, "chapter": None}
+    return _assemble_agent_writing_pack(ch, meme_query=meme_query)
+
+
+@app.get("/api/agent/writing-pack/{chapter_id}", dependencies=[Depends(verify_writer_auth)])
+def agent_writing_pack_by_id(chapter_id: int, meme_query: str = Query(default="")):
+    """Return full memory + Skill + meme-kb writing pack for a specific chapter ID."""
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    return _assemble_agent_writing_pack(ch, meme_query=meme_query)
+
+
+@app.post("/api/agent/submit-chapter/{chapter_id}", dependencies=[Depends(verify_writer_auth)])
+def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
+    """Server Writing Agent submits finished prose + optional state diff -> runs quality gate & updates memory DB."""
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    book = get_book(ch["book_id"])
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到所属书籍")
+
+    if ch.get("content"):
+        save_chapter_revision(ch, source="agent_submit", note="写稿 Agent 覆盖提交前自动快照")
+
+    cleaned_content = normalize_fanqie_mobile_paragraphs(req.content)
+    status_val = req.status if req.status in ("draft", "ready") else "draft"
+    em_score = (
+        int(req.emotion_score)
+        if req.emotion_score is not None
+        else estimate_chapter_emotion(cleaned_content, ch.get("scene_tags"))
+    )
+    updated = update_chapter(
+        chapter_id,
+        {
+            "title": (req.title or ch["title"]).strip()[:60],
+            "content": cleaned_content,
+            "used_meme_terms": [str(t).strip() for t in req.used_meme_terms if str(t).strip()][:12],
+            "summary": req.summary.strip() if req.summary.strip() else None,
+            "emotion_score": em_score,
+            "emotion_note": req.emotion_note.strip() if req.emotion_note.strip() else None,
+            "status": status_val,
+        },
+    ) or ch
+
+    qr = _evaluate_chapter_with_context(updated, book)
+    state_diff: Dict[str, Any] = {
+        "summary": req.summary.strip(),
+        "character_updates": req.character_updates,
+        "faction_updates": req.faction_updates,
+        "new_foreshadows": req.new_foreshadows,
+        "resolved_foreshadows": req.resolved_foreshadows,
+        "timeline_event": req.timeline_event,
+    }
+    has_agent_diff = bool(
+        req.character_updates
+        or req.faction_updates
+        or req.new_foreshadows
+        or req.resolved_foreshadows
+        or req.timeline_event
+    )
+    if not has_agent_diff and req.auto_sync_state:
+        try:
+            state_diff = extract_chapter_state_diff(
+                book=book,
+                chapter=updated,
+                content=cleaned_content,
+                characters=list_characters(book["id"]),
+                foreshadows=list_foreshadows(book["id"]),
+            )
+            has_agent_diff = True
+        except Exception:
+            pass
+
+    applied = (
+        apply_state_diff_to_db(book["id"], int(updated["chapter_no"]), state_diff)
+        if has_agent_diff
+        else {"chars_updated": 0, "fs_added": 0, "fs_resolved": 0, "timeline_added": 0, "factions_updated": 0}
+    )
+
+    updated = update_chapter(
+        chapter_id,
+        {
+            "quality_report": qr,
+            "summary": str(state_diff.get("summary") or updated.get("summary") or ""),
+            "state_diff": state_diff,
+        },
+    ) or updated
+
+    summary = (
+        f"[Server Agent 提交] 第 {updated['chapter_no']} 章《{updated['title']}》"
+        f"（{updated['word_count']} 字｜质检 {qr['score']} 分 [{qr['level']}]｜状态 {updated['status']}）"
+    )
+    add_task_log("agent_submit_chapter", "success", summary)
+    return {
+        "ok": True,
+        "summary": summary,
+        "chapter": updated,
+        "quality_report": qr,
+        "state_applied": applied,
+    }
+
+
+@app.post("/api/agent/books/{book_id}/chapters/batch-outlines", dependencies=[Depends(verify_writer_auth)])
+def agent_batch_upsert_outlines(book_id: int, req: AgentBatchOutlinesReq):
+    """Allow Server Writing Agent to directly upload/update planned chapter outlines."""
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    saved = [upsert_chapter(book_id, {**c.model_dump(), "status": "outline"}) for c in req.chapters]
+    add_task_log("agent_batch_outlines", "success", f"[Server Agent] 写入 {len(saved)} 章细纲")
+    return {"ok": True, "count": len(saved), "items": saved}
+
+
+# ---------- Export (TXT / ZIP) & Fanqie Publishing Agent Queue API ----------
+
+
+@app.get("/api/books/{book_id}/export/txt", dependencies=[Depends(verify_read_auth)], response_class=PlainTextResponse)
+def export_book_txt(book_id: int):
+    book = get_book(book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    chapters = [c for c in list_chapters(book_id) if c.get("content")]
+    lines = [f"《{book['title']}》", f"简介：{book.get('blurb', '')}", "", "=" * 40, ""]
+    for c in chapters:
+        lines.append(f"第{c['chapter_no']}章 {c['title']}")
+        lines.append("")
+        lines.append(c["content"])
+        lines.append("")
+        lines.append("-" * 30)
+        lines.append("")
+    return "\n".join(lines)
+
+
+@app.get("/api/books/{book_id}/export/zip", dependencies=[Depends(verify_read_auth)])
+def export_book_zip(book_id: int):
+    book = get_book(book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    chapters = [c for c in list_chapters(book_id) if c.get("content")]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("00_书名简介与设定圣经.txt", f"书名：{book['title']}\n\n简介：\n{book.get('blurb', '')}\n\n设定圣经：\n{book.get('story_bible', '')}")
+        for c in chapters:
+            safe_title = "".join(ch for ch in c["title"] if ch not in r'\/:*?"<>|')[:30]
+            fname = f"第{int(c['chapter_no']):04d}章_{safe_title}.txt"
+            zf.writestr(fname, f"第{c['chapter_no']}章 {c['title']}\n\n{c['content']}\n")
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="book_{book_id}_chapters.zip"'},
+    )
+
+
+@app.get("/api/chapters/queue", dependencies=[Depends(verify_publisher_auth)])
+def get_publish_queue(
+    status: str = Query(default="ready"),
+    book_id: Optional[int] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    return {"items": query_publish_queue(status=status, book_id=book_id, limit=limit)}
+
+
+@app.get("/api/chapters/latest", dependencies=[Depends(verify_publisher_auth)])
+def latest_chapter_for_agent(
+    status: str = Query(default="ready", description="默认拉取下一章待发布 (ready) 章节"),
+    book_id: Optional[int] = Query(default=None),
+):
+    """Single-call endpoint for external Fanqie Publishing Agents (pulls lowest chapter_no ready chapter)."""
+    items = query_publish_queue(status=status, book_id=book_id, limit=1)
+    if not items:
+        return {"ok": True, "has_chapter": False, "item": None}
+    return {"ok": True, "has_chapter": True, "item": items[0]}
+
+
+@app.post("/api/chapters/{chapter_id}/mark-published", dependencies=[Depends(verify_publisher_auth)])
+def mark_chapter_published(chapter_id: int, req: MarkPublishedReq):
+    """Allowed ONLY for Admin or external Publishing Agents using publisher_api_key to close the Fanqie upload loop."""
+    updated = update_chapter(
+        chapter_id,
+        {"status": "published", "published_at": now_iso(), "published_url": req.published_url.strip()},
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    return {"ok": True, "item": updated}
+
+
+# ---------- Jobs, Logs & Backup ----------
+
+
+@app.get("/api/tasks/status/{job_id}", dependencies=[Depends(verify_read_auth)])
+def get_job_status(job_id: str):
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在或已过期")
+    return job
+
+
+@app.get("/api/tasks/logs", dependencies=[Depends(verify_read_auth)])
+def get_logs(limit: int = Query(default=30, ge=1, le=100)):
+    return {"items": list_task_logs(limit=limit)}
+
+
+@app.post("/api/maintenance/backup", dependencies=[Depends(verify_admin_auth)])
+def trigger_backup():
+    bk = backup_database(keep_last=7)
+    summary = f"在线热备完成：{bk['backup_file']}（{bk['backup_size_kb']} KB，滚动保留 {bk['kept_count']} 份）"
+    add_task_log("backup", "success", summary)
+    return {"ok": True, "summary": summary, "backup": bk}

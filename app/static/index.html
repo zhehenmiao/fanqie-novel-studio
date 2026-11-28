@@ -1,0 +1,2306 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>番茄 AI 网文创作工作台 · Fanqie Novel Studio</title>
+  <style>
+    :root {
+      --bg: #F6F3EC;
+      --surface: #FFFFFF;
+      --surface-soft: #FAF8F3;
+      --border: #E5DFD2;
+      --ink: #1F242D;
+      --muted: #6B7280;
+      --tomato: #FF5533;
+      --tomato-dark: #E03E1F;
+      --tomato-soft: #FFF1ED;
+      --amber: #D97706;
+      --amber-soft: #FEF6E4;
+      --emerald: #0F9D6B;
+      --emerald-soft: #E9FBF3;
+      --indigo: #3B6EF5;
+      --indigo-soft: #EEF4FF;
+      --radius: 14px;
+      --shadow: 0 4px 18px rgba(31, 36, 45, 0.05);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Topbar */
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 16px;
+      color: var(--ink);
+    }
+    .brand-badge {
+      background: var(--tomato);
+      color: #fff;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 700;
+    }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    button, select, input, textarea {
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--ink);
+    }
+    button {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      padding: 7px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all .15s;
+    }
+    button:hover { border-color: #C9C0AE; background: var(--surface-soft); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--tomato); color: #fff; border-color: var(--tomato); }
+    .btn-primary:hover { background: var(--tomato-dark); border-color: var(--tomato-dark); }
+    .btn-green { background: var(--emerald); color: #fff; border-color: var(--emerald); }
+    .btn-green:hover { background: #0B8459; }
+    .btn-soft { background: var(--tomato-soft); color: var(--tomato-dark); border-color: #FFD3C7; }
+    .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 8px; }
+    .btn-danger { color: #C93333; border-color: #F4C4C4; background: #FFF7F7; }
+    select, input[type="text"], input[type="password"], input[type="number"], textarea {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 10px;
+      background: #fff;
+      outline: none;
+    }
+    select:focus, input:focus, textarea:focus { border-color: var(--tomato); }
+
+    /* 3-Column IDE Workspace */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 280px minmax(460px, 1fr) 330px;
+      gap: 14px;
+      padding: 14px;
+      max-width: 1760px;
+      width: 100%;
+      margin: 0 auto;
+      align-items: start;
+    }
+    @media (max-width: 1220px) {
+      .workspace { grid-template-columns: 250px 1fr; }
+      .col-right { grid-column: 1 / -1; }
+    }
+    @media (max-width: 820px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .panel-head {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .panel-body { padding: 12px 14px; }
+
+    /* Left Book Card & Chapter Tree */
+    .book-mini {
+      display: flex;
+      gap: 11px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(180deg, #FFFBF6, #FFFFFF);
+    }
+    .book-cover-thumb {
+      width: 66px;
+      height: 88px;
+      border-radius: 8px;
+      object-fit: cover;
+      border: 1px solid var(--border);
+      cursor: pointer;
+      flex-shrink: 0;
+      background: #EAE4D7;
+    }
+    .book-mini-info { flex: 1; min-width: 0; }
+    .book-mini-title { font-weight: 800; font-size: 14px; margin-bottom: 4px; line-height: 1.3; }
+    .book-mini-meta { font-size: 11px; color: var(--muted); line-height: 1.5; }
+    .milestone-box {
+      padding: 9px 14px 10px;
+      border-bottom: 1px solid var(--border);
+      background: #FCF9F2;
+      font-size: 11px;
+    }
+    .milestone-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; font-weight: 700; }
+    .milestone-track {
+      position: relative;
+      height: 7px;
+      background: #E9E2D2;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 5px;
+    }
+    .milestone-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #FF7A45, var(--tomato), #0F9D6B);
+      border-radius: 999px;
+      transition: width .3s ease;
+    }
+    .milestone-tick {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: rgba(255,255,255,0.9);
+      left: 20%;
+    }
+    .milestone-sub { display: flex; justify-content: space-between; color: var(--muted); font-size: 10.5px; }
+    .chapter-list { max-height: calc(100vh - 390px); overflow-y: auto; padding: 8px; }
+    .ch-item {
+      padding: 9px 10px;
+      border-radius: 10px;
+      cursor: pointer;
+      margin-bottom: 5px;
+      border: 1px solid transparent;
+      transition: all .12s;
+    }
+    .ch-item:hover { background: var(--surface-soft); border-color: var(--border); }
+    .ch-item.active { background: var(--tomato-soft); border-color: #FFC6B6; }
+    .ch-item-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; }
+    .ch-item-sub { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); margin-top: 4px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .b-outline { background: #F1EFEA; color: #6B7280; }
+    .b-draft { background: var(--amber-soft); color: #B45309; }
+    .b-ready { background: var(--emerald-soft); color: #0B8459; }
+    .b-published { background: var(--indigo-soft); color: #2952C8; }
+    .b-green { background: var(--emerald-soft); color: #0B8459; }
+    .b-yellow { background: var(--amber-soft); color: #B45309; }
+    .b-red { background: #FEECEC; color: #C93333; }
+
+    /* Center Editor */
+    .editor-meta-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .scene-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .scene-pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      cursor: pointer;
+      user-select: none;
+    }
+    .scene-pill.active { background: var(--tomato); color: #fff; border-color: var(--tomato); }
+    .toolbar {
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .prose-area {
+      width: 100%;
+      min-height: 490px;
+      border: none;
+      padding: 18px 20px;
+      font-size: 16px;
+      line-height: 1.9;
+      resize: vertical;
+      background: #FFFDF9;
+      color: #1F242D;
+    }
+    .prose-area:focus { outline: none; }
+    .quality-banner {
+      margin: 10px 14px 0;
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .qb-warn { background: var(--amber-soft); border: 1px solid #F3D18C; color: #92400E; }
+    .qb-ok { background: var(--emerald-soft); border: 1px solid #A7E8CE; color: #066B47; }
+    .qb-danger { background: #FEECEC; border: 1px solid #F5B5B5; color: #B91C1C; }
+    .pacing-panel {
+      margin: 10px 14px 0;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #FFFDF8;
+    }
+    .matrix-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 13px;
+      margin-bottom: 10px;
+      background: var(--surface-soft);
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .matrix-card.alert-critical { border-color: #F4B4B4; background: #FFF7F7; }
+    .matrix-card.alert-low { border-color: #F3D18C; background: #FFFBF0; }
+    .matrix-card.alert-paused { opacity: 0.65; }
+    .rev-item {
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      background: var(--surface-soft);
+    }
+
+    /* Right Memory Tabs */
+    .rtabs { display: flex; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+    .rtab {
+      flex: 1;
+      text-align: center;
+      padding: 9px 3px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      white-space: nowrap;
+    }
+    .rtab.active { color: var(--tomato); border-bottom-color: var(--tomato); background: #fff; }
+    .agent-tabs { display: flex; gap: 8px; margin-bottom: 10px; }
+    .agent-tab {
+      flex: 1;
+      text-align: center;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      color: var(--muted);
+    }
+    .agent-tab.active {
+      background: var(--tomato-soft);
+      color: var(--tomato-dark);
+      border-color: #FFC6B6;
+    }
+    .rpane { display: none; padding: 12px; max-height: calc(100vh - 180px); overflow-y: auto; }
+    .rpane.active { display: block; }
+    .mini-card {
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 9px 11px;
+      margin-bottom: 8px;
+      background: var(--surface-soft);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .mini-card-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: 800; margin-bottom: 4px; }
+    .meme-chip {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #FFF0F3;
+      color: #C8375B;
+      border: 1px solid #FFC7D5;
+      margin: 2px 4px 2px 0;
+    }
+
+    /* Empty Onboarding */
+    .welcome-box {
+      max-width: 720px;
+      margin: 48px auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 36px;
+      text-align: center;
+      box-shadow: var(--shadow);
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(20, 24, 34, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 60;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 18px;
+      max-width: 720px;
+      width: 100%;
+      max-height: 88vh;
+      overflow-y: auto;
+      padding: 22px 24px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.22);
+    }
+    .modal h2 {
+      font-size: 17px;
+      margin-bottom: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .form-group { margin-bottom: 12px; }
+    .form-group label { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 5px; }
+    .form-group input, .form-group select, .form-group textarea { width: 100%; }
+    .form-row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .form-row > .form-group { flex: 1; min-width: 180px; }
+    .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: #1F242D;
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: all .2s;
+      z-index: 90;
+      max-width: 90vw;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span>🍅 番茄 AI 网文创作工作台</span>
+      <span class="brand-badge">联动 meme-kb 热梗中台</span>
+      <select id="bookSelector" onchange="selectBook(this.value)" style="min-width:210px;font-weight:700"></select>
+    </div>
+    <div class="top-actions">
+      <button class="btn-primary" onclick="openModal('wizardModal')">✨ AI 一键立项开新书</button>
+      <button onclick="openMatrixModal()">🏭 矩阵看板 <span id="matrixAlertPill" class="badge b-red" style="display:none;margin-left:2px">0</span></button>
+      <button onclick="openSkillsModal()">🎨 Skill 规则库</button>
+      <button onclick="openAgentModal()">🤖 双 Agent 协议</button>
+      <button onclick="triggerBackup()">💾 备份</button>
+      <button onclick="openSettingsModal()">⚙️ 设置</button>
+      <button id="logoutBtn" style="display:none" onclick="doLogout()">退出</button>
+    </div>
+  </header>
+
+  <!-- Welcome view when no books yet -->
+  <main id="welcomeView" style="display:none;padding:20px">
+    <div class="welcome-box">
+      <div style="font-size:44px;margin-bottom:10px">🍅📚</div>
+      <h1 style="font-size:22px;margin-bottom:10px">欢迎来到番茄 AI 网文创作工作台</h1>
+      <p style="font-size:14px;color:var(--muted);line-height:1.75;margin-bottom:22px">
+        专为番茄小说长篇连载与短故事打造的独立创作 IDE：内置黄金三章 Skill 规则、防吃书长程记忆（设定圣经 + 人物卡 + 伏笔账本 + 章后状态回写）、
+        实时联动你现有的 <strong>meme-kb 热梗库</strong> 控浓度融梗，并提供 40+ 网文去 AI 味质检门禁与发布 Agent 队列。
+      </p>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+        <button class="btn-primary" style="padding:11px 22px;font-size:14px" onclick="openModal('wizardModal')">✨ 输入一句话脑洞，AI 一键立项开书</button>
+        <button style="padding:11px 18px" onclick="openSettingsModal()">⚙️ 先配置 DeepSeek & meme-kb 连接</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- 3-Column IDE Workspace -->
+  <main id="ideView" class="workspace" style="display:none">
+    <!-- LEFT COLUMN: Book Info + Chapters -->
+    <aside class="panel">
+      <div class="book-mini">
+        <img id="sideCover" class="book-cover-thumb" src="" alt="封面" onclick="openBookModal()" title="点击查看/修改书名简介、设定圣经与封面" />
+        <div class="book-mini-info">
+          <div id="sideTitle" class="book-mini-title"></div>
+          <div id="sideMeta" class="book-mini-meta"></div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:7px">
+            <button class="btn-sm" onclick="openBookModal()">📖 设定/封面</button>
+            <button class="btn-sm" onclick="exportBook('txt')">TXT</button>
+            <button class="btn-sm" onclick="exportBook('zip')">ZIP</button>
+          </div>
+        </div>
+      </div>
+      <div id="milestoneBox" class="milestone-box"></div>
+      <div class="panel-head">
+        <span>📑 章节目录 (<span id="chCountBadge">0</span>)</span>
+        <div style="display:flex;gap:4px">
+          <button class="btn-sm" onclick="openAddChapterModal()">＋加章</button>
+          <button class="btn-sm btn-soft" id="expandOutlineBtn" onclick="openOutlineModal()">✨续细纲</button>
+        </div>
+      </div>
+      <div id="chapterList" class="chapter-list"></div>
+    </aside>
+
+    <!-- CENTER COLUMN: Chapter Editor & AI Controls -->
+    <section class="panel">
+      <div class="panel-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span id="edChNo" style="color:var(--tomato);font-weight:800">第 1 章</span>
+          <span id="edStatusBadge" class="badge b-outline">细纲</span>
+          <span id="edQualityBadge" class="badge b-green" style="display:none"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);flex-wrap:wrap">
+          <span id="edWordCount" style="font-weight:700;color:var(--ink)">0 字</span>
+          <select id="edEmotionSelect" onchange="quickSetEmotion(this.value)" title="本章情绪爽点值（用于全书心电图与节奏预警）" style="padding:3px 6px;font-size:11px">
+            <option value="5">🔥 +5 核爆高潮</option>
+            <option value="4">⚡ +4 大爽点</option>
+            <option value="3">✨ +3 明确打脸</option>
+            <option value="2">🙂 +2 小爽点</option>
+            <option value="1">↗ +1 微扬</option>
+            <option value="0" selected>➖ 0 铺垫过渡</option>
+            <option value="-1">↘ -1 微压</option>
+            <option value="-2">😟 -2 受压危机</option>
+            <option value="-3">😰 -3 强压憋屈</option>
+            <option value="-4">💢 -4 绝境</option>
+            <option value="-5">💀 -5 极虐底谷</option>
+          </select>
+          <button class="btn-sm" onclick="togglePacingPanel()">📈 心电图</button>
+          <select id="edStatusSelect" onchange="quickSetChapterStatus(this.value)" style="padding:3px 7px;font-size:12px">
+            <option value="outline">📝 细纲 (outline)</option>
+            <option value="draft">🟡 草稿 (draft)</option>
+            <option value="ready">🟢 待发番茄 (ready)</option>
+            <option value="published">✅ 已上传 (published)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="pacingPanel" class="pacing-panel" style="display:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:12px;font-weight:800">📈 全书爽点情绪心电图（点击节点切换章节 · 连续 3 章平淡自动预警）</span>
+          <button class="btn-sm" onclick="togglePacingPanel()">收起</button>
+        </div>
+        <div id="pacingSvgBox" style="overflow-x:auto"></div>
+        <div id="pacingAlertsList" style="margin-top:6px;font-size:12px"></div>
+      </div>
+      <div id="edPacingAlertBanner" class="quality-banner qb-danger" style="display:none"></div>
+
+      <div class="panel-body" style="padding-bottom:8px">
+        <div class="editor-meta-row">
+          <input type="text" id="edTitle" placeholder="章节标题（不含第X章前缀）" style="flex:1;font-weight:700;font-size:14px" />
+          <input type="text" id="edExtra" placeholder="本轮写作补充要求（可选，例如：加强反派打脸节奏）" style="flex:1" />
+        </div>
+        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:5px">🎭 本章冲突场景（决定从 meme-kb 拉取哪类热梗）：</div>
+        <div id="edSceneBar" class="scene-bar"></div>
+        <div class="form-row" style="margin-bottom:4px">
+          <div class="form-group" style="margin-bottom:4px;flex:1.6">
+            <label>📋 本章细纲（承接 → 冲突 → 爽点反转）</label>
+            <textarea id="edOutline" rows="2" placeholder="输入或由 AI 续写本章细纲..."></textarea>
+          </div>
+          <div class="form-group" style="margin-bottom:4px;flex:1">
+            <label>🪝 章尾强钩子计划</label>
+            <textarea id="edHook" rows="2" placeholder="停在哪个悬念/异变瞬间断章..."></textarea>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <button class="btn-primary" id="writeChBtn" onclick="triggerWriteChapter()">✨ 记忆+融梗写本章</button>
+        <button id="reviewBtn" onclick="triggerDeepReview()">🛡️ 三守卫审稿</button>
+        <button id="polishBtn" onclick="triggerRevise('polish')">🪄 去 AI 味精修</button>
+        <button id="expandBtn" onclick="triggerRevise('expand')">📈 细节扩写</button>
+        <button id="hookBtn" onclick="triggerRevise('hook')">🪝 重写章尾钩子</button>
+        <button id="syncBtn" onclick="triggerSyncState()">🧠 同步记忆</button>
+        <button onclick="openRevisionsModal()">🕰️ 历史版本</button>
+        <button onclick="saveCurrentChapter()">💾 保存</button>
+        <button onclick="copyCurrentChapter()">📋 复制纯文</button>
+        <button class="btn-green" onclick="quickSetChapterStatus('ready')">🟢 设为待发</button>
+      </div>
+
+      <div id="edQualityBanner" style="display:none"></div>
+      <div id="edDeepReviewBox" style="display:none;margin:8px 14px 0;padding:10px 12px;border-radius:10px;background:var(--indigo-soft);border:1px solid #C8DAFF;font-size:12px;line-height:1.6"></div>
+      <div id="edMemesUsedBar" style="display:none;padding:8px 16px 0"></div>
+
+      <textarea id="edContent" class="prose-area" placeholder="点击上方「✨ 记忆+融梗写本章」由 AI 自动按番茄手机端排版生成正文，或直接在此创作..." oninput="updateLiveWordCount()"></textarea>
+
+      <div style="padding:10px 16px;border-top:1px solid var(--border);background:var(--surface-soft);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px;color:var(--muted)">
+        <div id="edSummaryText" style="flex:1;min-width:200px">本章摘要：暂无（写完后自动生成并用于防吃书记忆）</div>
+        <button class="btn-sm btn-danger" onclick="removeCurrentChapter()">删除本章</button>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN: Meme Bridge + World/Volumes/Factions + Character Cards + Foreshadow Ledger + Dual Timeline -->
+    <aside class="panel col-right">
+      <div class="rtabs">
+        <div class="rtab active" id="rtab-memes" onclick="switchRightTab('memes')">🔥热梗</div>
+        <div class="rtab" id="rtab-world" onclick="switchRightTab('world')">🗺️卷纲(<span id="worldCount">0</span>)</div>
+        <div class="rtab" id="rtab-chars" onclick="switchRightTab('chars')">👤人物(<span id="charCount">0</span>)</div>
+        <div class="rtab" id="rtab-fs" onclick="switchRightTab('fs')">🧵伏笔(<span id="fsCount">0</span>)</div>
+        <div class="rtab" id="rtab-tl" onclick="switchRightTab('tl')">⏳真相(<span id="tlCount">0</span>)</div>
+      </div>
+
+      <!-- Tab 1: Live Meme Pool from meme-kb -->
+      <div class="rpane active" id="rpane-memes">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px">
+          <span id="memeBridgeStatus" style="font-size:11px;color:var(--muted)">正在连接 meme-kb...</span>
+          <button class="btn-sm" onclick="loadMemePreview()">🔄 换一批</button>
+        </div>
+        <div style="display:flex;gap:6px;margin-bottom:10px">
+          <input type="text" id="memeSearchQ" placeholder="按关键词搜 meme-kb（如 职场/修仙）" style="flex:1;padding:5px 8px;font-size:12px" onkeydown="if(event.key==='Enter') loadMemePreview()" />
+          <button class="btn-sm" onclick="loadMemePreview()">搜</button>
+        </div>
+        <div id="memePreviewList"></div>
+      </div>
+
+      <!-- Tab 2: Volumes & Factions World Map -->
+      <div class="rpane" id="rpane-world">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:11px;font-weight:800;color:var(--ink)">📚 卷纲规划（每章自动注入防跑偏）</span>
+          <button class="btn-sm btn-primary" onclick="openVolModal()">＋新增卷纲</button>
+        </div>
+        <div id="volumesList" style="margin-bottom:12px"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding-top:8px;border-top:1px dashed var(--border)">
+          <span style="font-size:11px;font-weight:800;color:var(--ink)">🏯 势力与地图账本</span>
+          <button class="btn-sm btn-soft" onclick="openFacModal()">＋新增势力</button>
+        </div>
+        <div id="factionsList"></div>
+      </div>
+
+      <!-- Tab 2: Characters State Cards -->
+      <div class="rpane" id="rpane-chars">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <span style="font-size:11px;color:var(--muted)">每写完一章自动回写境界/位置/道具</span>
+          <button class="btn-sm btn-primary" onclick="openCharModal()">＋新增人物</button>
+        </div>
+        <div id="charsList"></div>
+      </div>
+
+      <!-- Tab 3: Foreshadows Ledger -->
+      <div class="rpane" id="rpane-fs">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <span style="font-size:11px;color:var(--muted)">未回收伏笔会自动提醒 AI 填坑</span>
+          <button class="btn-sm btn-primary" onclick="openFsModal()">＋埋新伏笔</button>
+        </div>
+        <div id="fsList"></div>
+      </div>
+
+      <!-- Tab 4: Dual Timeline (Author Truth vs Reader Known) -->
+      <div class="rpane" id="rpane-tl">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <span style="font-size:11px;color:var(--muted)">作者真相 vs 读者已知（严防提前剧透）</span>
+          <button class="btn-sm btn-primary" onclick="openTlModal()">＋记真相</button>
+        </div>
+        <div id="tlList"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Login Modal -->
+  <div class="modal-backdrop" id="loginModal">
+    <div class="modal" style="max-width:400px">
+      <h2>🔐 管理员登录</h2>
+      <div class="form-group">
+        <label>管理密码（.env 中配置的 ADMIN_PASSWORD）</label>
+        <input type="password" id="loginPassword" placeholder="请输入密码" onkeydown="if(event.key==='Enter') doLogin()" />
+      </div>
+      <div class="modal-footer">
+        <button class="btn-primary" onclick="doLogin()">登录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- AI Book Wizard Modal -->
+  <div class="modal-backdrop" id="wizardModal" onclick="if(event.target===this) closeModal('wizardModal')">
+    <div class="modal">
+      <h2>
+        <span>✨ AI 一键立项开新书（番茄爆款策划）</span>
+        <button class="btn-sm" onclick="closeModal('wizardModal')">✕</button>
+      </h2>
+      <div class="form-group">
+        <label>一句话核心脑洞 / 金手指灵感 *</label>
+        <textarea id="wizPremise" rows="3" placeholder="例如：996 社畜猝死穿越成玄幻宗门外门杂役，绑定「反内卷吐槽系统」——只要当众拆穿长老画饼或让对手破防，就能直接暴涨修为！"></textarea>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>创作模式</label>
+          <select id="wizMode"></select>
+        </div>
+        <div class="form-group">
+          <label>主力题材（自动映射 meme-kb 梗库）</label>
+          <select id="wizGenre"></select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>番茄写作 Skill 规范</label>
+          <select id="wizSkill"></select>
+        </div>
+        <div class="form-group">
+          <label>热梗融合浓度</label>
+          <select id="wizIntensity"></select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>单章目标字数</label>
+          <input type="number" id="wizTargetWords" value="2300" min="1000" max="5000" />
+        </div>
+        <div class="form-group">
+          <label>番茄 3:4 书封风格</label>
+          <select id="wizCoverStyle"></select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button onclick="closeModal('wizardModal')">取消</button>
+        <button class="btn-primary" id="wizSubmitBtn" onclick="runBookWizard()">🚀 AI 生成全套立项 + 黄金三章细纲</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Book Bible, Blurb & Cover Modal -->
+  <div class="modal-backdrop" id="bookModal" onclick="if(event.target===this) closeModal('bookModal')">
+    <div class="modal" style="max-width:780px">
+      <h2>
+        <span>📖 书名简介、设定圣经与番茄封面 (600×800)</span>
+        <button class="btn-sm" onclick="closeModal('bookModal')">✕</button>
+      </h2>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:14px">
+        <div style="width:165px;text-align:center">
+          <img id="bmCoverImg" src="" alt="书封" style="width:160px;height:213px;border-radius:10px;border:1px solid var(--border);object-fit:cover;margin-bottom:8px" />
+          <select id="bmCoverStyle" style="width:100%;margin-bottom:6px;font-size:12px"></select>
+          <button class="btn-sm btn-soft" style="width:100%;justify-content:center;margin-bottom:5px" onclick="rerenderBookCover()">🎨 重绘 600×800 封面</button>
+          <a id="bmCoverDownload" href="" download style="font-size:12px;color:var(--tomato);text-decoration:none;font-weight:700">⬇️ 下载书封 PNG</a>
+        </div>
+        <div style="flex:1;min-width:260px">
+          <div class="form-group">
+            <label>书名</label>
+            <input type="text" id="bmTitle" />
+          </div>
+          <div id="bmAltTitles" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px"></div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>玩梗浓度</label>
+              <select id="bmIntensity"></select>
+            </div>
+            <div class="form-group">
+              <label>全书热梗冷却（近 N 章不复读）</label>
+              <input type="number" id="bmCooldown" min="0" max="100" value="15" />
+            </div>
+            <div class="form-group">
+              <label>单章目标字数</label>
+              <input type="number" id="bmTargetWords" min="1000" max="5000" value="2300" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>番茄高转化简介</label>
+            <textarea id="bmBlurb" rows="3"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>🏛️ 核心设定圣经（世界观 / 金手指铁律 / 境界体系 — 每章自动注入防吃书）</label>
+        <textarea id="bmBible" rows="6"></textarea>
+      </div>
+      <div class="form-group">
+        <label>🏆 黄金三章签约潜力评估</label>
+        <textarea id="bmEval" rows="3"></textarea>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between">
+        <button class="btn-danger" onclick="deleteCurrentBook()">删除本书</button>
+        <div style="display:flex;gap:8px">
+          <button onclick="closeModal('bookModal')">取消</button>
+          <button class="btn-primary" onclick="saveBookModal()">保存设定</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Expand Outlines Modal -->
+  <div class="modal-backdrop" id="outlineModal" onclick="if(event.target===this) closeModal('outlineModal')">
+    <div class="modal" style="max-width:520px">
+      <h2>
+        <span>✨ AI 续写后续章节细纲</span>
+        <button class="btn-sm" onclick="closeModal('outlineModal')">✕</button>
+      </h2>
+      <div class="form-group">
+        <label>续写章数（1~20 章）</label>
+        <input type="number" id="olCount" value="8" min="1" max="20" />
+      </div>
+      <div class="form-group">
+        <label>后续剧情走向提示（可选）</label>
+        <textarea id="olHint" rows="3" placeholder="例如：接下来进入宗门大比副本，主角用反内卷系统当众拆穿大长老黑幕，顺便回收第1章埋下的玉佩伏笔"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button onclick="closeModal('outlineModal')">取消</button>
+        <button class="btn-primary" id="olSubmitBtn" onclick="runExpandOutlines()">🚀 生成细纲</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Chapter Modal -->
+  <div class="modal-backdrop" id="addChapterModal" onclick="if(event.target===this) closeModal('addChapterModal')">
+    <div class="modal" style="max-width:500px">
+      <h2><span>＋ 手动新增一章</span><button class="btn-sm" onclick="closeModal('addChapterModal')">✕</button></h2>
+      <div class="form-row">
+        <div class="form-group"><label>章节号</label><input type="number" id="acNo" min="1" /></div>
+        <div class="form-group"><label>卷名</label><input type="text" id="acVol" value="第一卷" /></div>
+      </div>
+      <div class="form-group"><label>章节标题</label><input type="text" id="acTitle" placeholder="不含第X章前缀" /></div>
+      <div class="form-group"><label>细纲</label><textarea id="acOutline" rows="3"></textarea></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('addChapterModal')">取消</button>
+        <button class="btn-primary" onclick="saveAddChapter()">添加</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Character Modal -->
+  <div class="modal-backdrop" id="charModal" onclick="if(event.target===this) closeModal('charModal')">
+    <div class="modal" style="max-width:540px">
+      <h2><span>👤 新增 / 更新人物状态卡</span><button class="btn-sm" onclick="closeModal('charModal')">✕</button></h2>
+      <div class="form-row">
+        <div class="form-group"><label>姓名 *</label><input type="text" id="chName" /></div>
+        <div class="form-group">
+          <label>定位</label>
+          <select id="chRole">
+            <option value="主角">主角</option><option value="女主">女主</option>
+            <option value="重要配角">重要配角</option><option value="反派">反派</option><option value="配角">配角</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>当前境界 / 身份</label><input type="text" id="chRealm" /></div>
+        <div class="form-group"><label>当前位置</label><input type="text" id="chLoc" /></div>
+      </div>
+      <div class="form-group"><label>性格 / 口头禅</label><input type="text" id="chPers" /></div>
+      <div class="form-group"><label>金手指 / 能力 / 道具</label><input type="text" id="chItems" /></div>
+      <div class="form-group"><label>与主角关系</label><input type="text" id="chRel" /></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('charModal')">取消</button>
+        <button class="btn-primary" onclick="saveCharacter()">保存人物卡</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Foreshadow Modal -->
+  <div class="modal-backdrop" id="fsModal" onclick="if(event.target===this) closeModal('fsModal')">
+    <div class="modal" style="max-width:500px">
+      <h2><span>🧵 埋下新伏笔</span><button class="btn-sm" onclick="closeModal('fsModal')">✕</button></h2>
+      <div class="form-group"><label>伏笔标题 *</label><input type="text" id="fsTitle" placeholder="例如：师尊留下的断剑暗藏上古器灵" /></div>
+      <div class="form-row">
+        <div class="form-group"><label>埋下章节号</label><input type="number" id="fsCh" value="1" min="1" /></div>
+        <div class="form-group">
+          <label>优先级</label>
+          <select id="fsPrio"><option value="high">高（主线核心）</option><option value="normal" selected>普通</option></select>
+        </div>
+      </div>
+      <div class="form-group"><label>详细线索与回收方向</label><textarea id="fsDetails" rows="3"></textarea></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('fsModal')">取消</button>
+        <button class="btn-primary" onclick="saveForeshadow()">保存伏笔</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Volume Modal -->
+  <div class="modal-backdrop" id="volModal" onclick="if(event.target===this) closeModal('volModal')">
+    <div class="modal" style="max-width:540px">
+      <h2><span>📚 新增 / 更新卷纲规划</span><button class="btn-sm" onclick="closeModal('volModal')">✕</button></h2>
+      <div class="form-row">
+        <div class="form-group"><label>卷号 *</label><input type="number" id="volNo" value="1" min="1" /></div>
+        <div class="form-group"><label>目标字数</label><input type="number" id="volWords" value="100000" step="10000" min="5000" /></div>
+      </div>
+      <div class="form-group"><label>卷名 *</label><input type="text" id="volTitle" placeholder="例如：第一卷 外门杂役反卷记" /></div>
+      <div class="form-row">
+        <div class="form-group"><label>本卷主要地图/舞台</label><input type="text" id="volMap" placeholder="青云宗外门 / 执法堂" /></div>
+        <div class="form-group"><label>本卷核心对手 / Boss</label><input type="text" id="volBoss" placeholder="外门大长老" /></div>
+      </div>
+      <div class="form-group"><label>本卷阶段目标</label><textarea id="volGoal" rows="2" placeholder="主角要达成的核心升级与打脸目标..."></textarea></div>
+      <div class="form-group"><label>卷末大高潮设计</label><textarea id="volClimax" rows="2" placeholder="宗门大比当众拆穿黑幕、修为连跳三境..."></textarea></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('volModal')">取消</button>
+        <button class="btn-primary" onclick="saveVolume()">保存卷纲</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Faction Modal -->
+  <div class="modal-backdrop" id="facModal" onclick="if(event.target===this) closeModal('facModal')">
+    <div class="modal" style="max-width:540px">
+      <h2><span>🏯 新增 / 更新势力与地图节点</span><button class="btn-sm" onclick="closeModal('facModal')">✕</button></h2>
+      <div class="form-row">
+        <div class="form-group"><label>势力/组织名称 *</label><input type="text" id="facName" placeholder="例如：青云宗 / 诡异管理局" /></div>
+        <div class="form-group"><label>类型</label><input type="text" id="facKind" value="宗门/组织" placeholder="宗门 / 大厂 / 家族 / 官方" /></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>高层人物</label><input type="text" id="facLeaders" placeholder="宗主、大长老" /></div>
+        <div class="form-group">
+          <label>与主角关系</label>
+          <select id="facRel">
+            <option value="中立">中立</option>
+            <option value="友善">友善 / 盟友</option>
+            <option value="敌对">敌对</option>
+            <option value="暗中博弈">暗中博弈</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group"><label>控制地盘 / 地理方位</label><input type="text" id="facTerritory" placeholder="东域云雾山脉三百里" /></div>
+      <div class="form-group"><label>核心资源 / 特产 / 规则</label><input type="text" id="facResources" placeholder="灵石矿脉、聚灵阵" /></div>
+      <div class="form-group"><label>备注 / 潜在冲突点</label><textarea id="facNotes" rows="2"></textarea></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('facModal')">取消</button>
+        <button class="btn-primary" onclick="saveFaction()">保存势力</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Dual Timeline Modal -->
+  <div class="modal-backdrop" id="tlModal" onclick="if(event.target===this) closeModal('tlModal')">
+    <div class="modal" style="max-width:520px">
+      <h2><span>⏳ 新增双时间线事件（防剧透信息差）</span><button class="btn-sm" onclick="closeModal('tlModal')">✕</button></h2>
+      <div class="form-row">
+        <div class="form-group"><label>发生章节号</label><input type="number" id="tlCh" value="1" min="1" /></div>
+        <div class="form-group"><label>书内时间（如：第三天深夜）</label><input type="text" id="tlTime" placeholder="宗门大比前夜" /></div>
+      </div>
+      <div class="form-group"><label>👁️ 读者 / 主角目前已知（表层现象）</label><textarea id="tlReader" rows="2" placeholder="例如：主角以为只是外门执事故意刁难自己"></textarea></div>
+      <div class="form-group"><label>🔒 幕后真实真相（未揭晓前严禁 AI 剧透）*</label><textarea id="tlTruth" rows="2" placeholder="例如：其实是幕后大长老暗中试探主角玉佩来历"></textarea></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('tlModal')">取消</button>
+        <button class="btn-primary" onclick="saveTimelineEvent()">保存真相</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Skill Presets & Hit Deconstructor Modal -->
+  <div class="modal-backdrop" id="skillsModal" onclick="if(event.target===this) closeModal('skillsModal')">
+    <div class="modal" style="max-width:760px">
+      <h2><span>🎨 番茄小说 Skill 规则库 & 爆款拆书提炼</span><button class="btn-sm" onclick="closeModal('skillsModal')">✕</button></h2>
+      <div class="form-group">
+        <label>选择规则模板</label>
+        <select id="skSelect" onchange="renderSelectedSkill()"></select>
+      </div>
+      <div class="form-group"><label>模板名称</label><input type="text" id="skName" /></div>
+      <div class="form-group"><label>简介</label><input type="text" id="skDesc" /></div>
+      <div class="form-group"><label>Skill 规则正文（Markdown，写大纲和写正文都会自动注入）</label><textarea id="skRules" rows="9" style="line-height:1.65"></textarea></div>
+      <div style="display:flex;justify-content:flex-end;margin-bottom:14px">
+        <button class="btn-primary" onclick="saveSkillPreset()">保存当前规则模板</button>
+      </div>
+
+      <div style="background:var(--amber-soft);border:1px solid #F2D394;border-radius:12px;padding:12px">
+        <div style="font-size:12px;font-weight:800;color:#92400E;margin-bottom:6px">🔥 番茄爆款拆书工厂（粘贴 1~3 章爆款参考文 → 自动提炼专属写作 Skill）</div>
+        <div class="form-row">
+          <div class="form-group" style="margin-bottom:6px"><label>新 Skill 名称（可选）</label><input type="text" id="dcName" placeholder="例如：🔥 番茄反差搞笑系统流" /></div>
+          <div class="form-group" style="margin-bottom:6px"><label>适用题材（可选）</label><input type="text" id="dcGenre" placeholder="都市脑洞 / 玄幻修仙" /></div>
+        </div>
+        <div class="form-group" style="margin-bottom:8px">
+          <textarea id="dcSample" rows="4" placeholder="粘贴参考爆款样章正文（至少 100 字，AI 只拆解节奏、开篇钩子、对话密度与爽点手法，绝不抄袭原剧情）..."></textarea>
+        </div>
+        <button class="btn-primary btn-sm" id="dcBtn" onclick="runDeconstructSkill()">⚡ 一键拆书生成新 Skill</button>
+      </div>
+
+      <div class="modal-footer">
+        <button onclick="closeModal('skillsModal')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal" onclick="if(event.target===this) closeModal('settingsModal')">
+    <div class="modal" style="max-width:700px">
+      <h2><span>⚙️ 系统配置（大模型双引擎 / meme-kb 热梗联动 / 发布 Agent）</span><button class="btn-sm" onclick="closeModal('settingsModal')">✕</button></h2>
+      <div class="form-group">
+        <label>大模型 API Key <span id="cfgLlmHint" style="color:var(--tomato)"></span></label>
+        <input type="password" id="cfgLlmKey" placeholder="输入 DeepSeek / OpenAI 兼容 sk-...（留空保持不变）" />
+      </div>
+      <div class="form-group"><label>Base URL</label><input type="text" id="cfgBaseUrl" placeholder="https://api.deepseek.com" /></div>
+      <div class="form-row">
+        <div class="form-group"><label>大纲/记忆提取模型（可用推理模型）</label><input type="text" id="cfgOutlineModel" placeholder="deepseek-chat" /></div>
+        <div class="form-group"><label>正文写作模型</label><input type="text" id="cfgWriteModel" placeholder="deepseek-chat" /></div>
+      </div>
+
+      <div style="background:var(--tomato-soft);border:1px solid #FFD2C6;border-radius:12px;padding:12px;margin-bottom:12px">
+        <div style="font-size:12px;font-weight:800;color:var(--tomato-dark);margin-bottom:8px">🔥 联动现有 meme-kb 热梗中台</div>
+        <div class="form-row">
+          <div class="form-group" style="margin-bottom:6px"><label>meme-kb 地址</label><input type="text" id="cfgMemeUrl" placeholder="https://meme.cgzhm.top" /></div>
+          <div class="form-group" style="margin-bottom:6px"><label>meme-kb API Key <span id="cfgMemeHint"></span></label><input type="password" id="cfgMemeKey" placeholder="留空保持不变" /></div>
+        </div>
+        <button type="button" class="btn-sm" onclick="testMemeKb()">🔌 测试 meme-kb 热梗连通</button>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group"><label>作者笔名（印在书封底部）</label><input type="text" id="cfgAuthor" placeholder="阿喵冲浪日记" /></div>
+        <div class="form-group"><label>公网域名（CF Tunnel）</label><input type="text" id="cfgDomain" placeholder="novel.cgzhm.top" /></div>
+      </div>
+      <div style="background:var(--indigo-soft);border:1px solid #C8DAFF;border-radius:12px;padding:12px;margin-bottom:12px">
+        <div style="font-size:12px;font-weight:800;color:#2952C8;margin-bottom:8px">🔐 双 Agent 最小权限隔离 Key（写稿与发布完全独立）</div>
+        <div class="form-group" style="margin-bottom:8px">
+          <label>✍️ 写稿 Agent 专用 Key (writer_api_key — 仅可开书/写章/改记忆，禁止发布) <span id="cfgWriterHint" style="color:var(--tomato)"></span></label>
+          <div style="display:flex;gap:8px">
+            <input type="text" id="cfgWriterKey" placeholder="留空保持不变，或点右侧随机生成" />
+            <button type="button" onclick="genRoleKey('cfgWriterKey','fnw_')" style="white-space:nowrap">🎲 随机生成</button>
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label>🚀 番茄发布 Agent 专用 Key (publisher_api_key — 仅可读队列与标记已发，禁止改稿) <span id="cfgPubHint" style="color:var(--tomato)"></span></label>
+          <div style="display:flex;gap:8px">
+            <input type="text" id="cfgPubKey" placeholder="留空保持不变，或点右侧随机生成" />
+            <button type="button" onclick="genRoleKey('cfgPubKey','fnp_')" style="white-space:nowrap">🎲 随机生成</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between">
+        <button onclick="testLlm()">🔌 保存并测试大模型</button>
+        <div style="display:flex;gap:8px">
+          <button onclick="closeModal('settingsModal')">取消</button>
+          <button class="btn-primary" onclick="saveSettings()">保存配置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Multi-Book Matrix Scheduler Modal -->
+  <div class="modal-backdrop" id="matrixModal" onclick="if(event.target===this) closeModal('matrixModal')">
+    <div class="modal" style="max-width:860px">
+      <h2><span>🏭 多书矩阵智能调度台（3~5 本测爆款自动派单）</span><button class="btn-sm" onclick="closeModal('matrixModal')">✕</button></h2>
+      <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6">
+        写稿 Agent 调用 <code>GET /api/agent/next-task</code>（不传 book_id）时，系统自动按
+        <strong>「存稿低于警戒线的活跃书优先 → 缺口大 & 优先级高优先 → 已暂停书籍跳过」</strong> 智能派单！哪本过 10 万首秀直接把优先级拉到 P9~P10、日更调到 4 章即可。
+      </p>
+      <div id="matrixList"></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('matrixModal')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chapter Revisions & Rollback Modal -->
+  <div class="modal-backdrop" id="revisionsModal" onclick="if(event.target===this) closeModal('revisionsModal')">
+    <div class="modal" style="max-width:740px">
+      <h2><span>🕰️ 本章历史版本快照 & 一键时光回滚</span><button class="btn-sm" onclick="closeModal('revisionsModal')">✕</button></h2>
+      <p style="font-size:12px;color:var(--muted);margin-bottom:10px">
+        每次 AI 重写、去 AI 味精修、写稿 Agent 覆盖提交或大幅手动修改前都会自动留存快照（每章最多保留最近 20 版），写坏随时一键回滚。
+      </p>
+      <div id="revisionsList"></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('revisionsModal')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dual Agent Protocol Guide Modal -->
+  <div class="modal-backdrop" id="agentModal" onclick="if(event.target===this) closeModal('agentModal')">
+    <div class="modal" style="max-width:760px">
+      <h2><span>🤖 双 Agent 隔离接入协议（写稿 Agent / 番茄发布 Agent）</span><button class="btn-sm" onclick="closeModal('agentModal')">✕</button></h2>
+      <div class="agent-tabs">
+        <div class="agent-tab active" id="atab-writer" onclick="switchAgentDocTab('writer')">✍️ 给写稿 Agent 的协议 (WRITER_API_KEY)</div>
+        <div class="agent-tab" id="atab-publisher" onclick="switchAgentDocTab('publisher')">🚀 给番茄发布 Agent 的协议 (PUBLISHER_API_KEY)</div>
+      </div>
+      <p id="agentDocDesc" style="font-size:12px;color:var(--muted);margin-bottom:10px"></p>
+      <textarea id="agentDocText" rows="16" readonly style="font-family:monospace;font-size:12px;line-height:1.55"></textarea>
+      <div class="modal-footer">
+        <button onclick="closeModal('agentModal')">关闭</button>
+        <button class="btn-primary" onclick="copyText('agentDocText', '已复制当前 Agent 协议')">一键复制当前协议</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const state = {
+      token: localStorage.getItem('novel_studio_token') || '',
+      meta: {},
+      books: [],
+      book: null,
+      volumes: [],
+      factions: [],
+      characters: [],
+      foreshadows: [],
+      timeline_events: [],
+      chapters: [],
+      pacing: { emotion_curve: [], pacing_alerts: [], overdue_foreshadows: [] },
+      activeChapterId: null,
+      activeScenes: new Set(),
+      skills: [],
+      agentDocTab: 'writer',
+      agentDomain: 'novel.cgzhm.top',
+    };
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove('show'), 3500);
+    }
+    function esc(s) {
+      return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+    function openModal(id) { document.getElementById(id).classList.add('open'); }
+    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+    function copyText(id, msg) {
+      navigator.clipboard.writeText(document.getElementById(id).value).then(() => showToast(msg || '已复制'));
+    }
+
+    async function api(path, opts = {}) {
+      const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      if (state.token) headers['X-Admin-Token'] = state.token;
+      const res = await fetch(path, { ...opts, headers });
+      if (res.status === 401) {
+        openModal('loginModal');
+        throw new Error('请先输入管理密码登录');
+      }
+      const ctype = res.headers.get('content-type') || '';
+      const data = ctype.includes('application/json') ? await res.json() : await res.text();
+      if (!res.ok) throw new Error((data && data.detail) || `请求失败 (${res.status})`);
+      return data;
+    }
+
+    async function pollJob(jobId) {
+      for (let i = 0; i < 180; i++) {
+        await new Promise(r => setTimeout(r, 2000));
+        const st = await api(`/api/tasks/status/${jobId}`);
+        if (st.status !== 'running') return st;
+      }
+      return { status: 'running', summary: '后台任务仍在运行中，请稍后刷新查看' };
+    }
+
+    async function doLogin() {
+      const password = document.getElementById('loginPassword').value;
+      try {
+        const res = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) });
+        state.token = res.token || '';
+        localStorage.setItem('novel_studio_token', state.token);
+        closeModal('loginModal');
+        await loadBooks();
+      } catch (e) { showToast(e.message); }
+    }
+    function doLogout() {
+      state.token = '';
+      localStorage.removeItem('novel_studio_token');
+      openModal('loginModal');
+    }
+
+    function fillStaticSelects() {
+      const fill = (id, arr, labelFn) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.innerHTML = (arr || []).map(x => `<option value="${esc(x.id)}">${esc(labelFn(x))}</option>`).join('');
+      };
+      fill('wizMode', state.meta.book_modes, x => x.name);
+      fill('wizGenre', state.meta.novel_genres, x => `${x.name} — ${x.desc}`);
+      fill('wizSkill', state.meta.skill_presets, x => x.name);
+      fill('wizIntensity', state.meta.meme_intensity_levels, x => x.name);
+      fill('wizCoverStyle', state.meta.cover_styles, x => x.name);
+      fill('bmIntensity', state.meta.meme_intensity_levels, x => x.name);
+      fill('bmCoverStyle', state.meta.cover_styles, x => x.name);
+      document.getElementById('wizIntensity').value = 'medium';
+    }
+
+    async function loadBooks(selectId = null) {
+      const data = await api('/api/books');
+      state.books = data.items || [];
+      const sel = document.getElementById('bookSelector');
+      if (!state.books.length) {
+        sel.innerHTML = '<option value="">暂无书稿，点右侧开新书</option>';
+        document.getElementById('welcomeView').style.display = 'block';
+        document.getElementById('ideView').style.display = 'none';
+        return;
+      }
+      document.getElementById('welcomeView').style.display = 'none';
+      document.getElementById('ideView').style.display = 'grid';
+      sel.innerHTML = state.books.map(b =>
+        `<option value="${b.id}">📖 ${esc(b.title)} (${b.chapters_written}/${b.chapters_total}章 · ${(b.total_words/10000).toFixed(1)}万字)</option>`
+      ).join('');
+      const targetId = selectId || (state.book && state.books.some(b => b.id === state.book.id) ? state.book.id : state.books[0].id);
+      sel.value = String(targetId);
+      await selectBook(targetId);
+      refreshMatrixAlertBadge();
+    }
+
+    async function refreshMatrixAlertBadge() {
+      try {
+        const res = await api('/api/matrix/overview');
+        const pill = document.getElementById('matrixAlertPill');
+        if (res.alert_count > 0) {
+          pill.style.display = 'inline-flex';
+          pill.textContent = `${res.alert_count}告急`;
+        } else {
+          pill.style.display = 'none';
+        }
+      } catch {}
+    }
+
+    async function selectBook(bookId) {
+      if (!bookId) return;
+      const detail = await api(`/api/books/${bookId}`);
+      state.book = detail.book;
+      state.volumes = detail.volumes || [];
+      state.factions = detail.factions || [];
+      state.characters = detail.characters || [];
+      state.foreshadows = detail.foreshadows || [];
+      state.timeline_events = detail.timeline_events || [];
+      state.chapters = detail.chapters || [];
+      state.pacing = detail.pacing || { emotion_curve: [], pacing_alerts: [], overdue_foreshadows: [] };
+      renderBookSidebar();
+      renderPacingCurve();
+      renderWorldPlanner();
+      renderCharacters();
+      renderForeshadows();
+      renderTimelineEvents();
+      const targetCh = state.chapters.find(c => c.id === state.activeChapterId) || state.chapters[0] || null;
+      if (targetCh) selectChapter(targetCh.id);
+      else clearEditor();
+    }
+
+    function renderBookSidebar() {
+      const b = state.book;
+      if (!b) return;
+      const ts = encodeURIComponent(b.updated_at || '');
+      document.getElementById('sideCover').src = b.cover_url ? `${b.cover_url}?v=${ts}` : '';
+      document.getElementById('sideTitle').textContent = b.title;
+      document.getElementById('sideMeta').innerHTML =
+        `${esc(b.genre)} · ${b.mode === 'short_story' ? '短故事' : '长篇连载'}<br>` +
+        `已写 ${b.chapters_written}/${b.chapters_total} 章 · 共 ${b.total_words} 字`;
+      document.getElementById('chCountBadge').textContent = state.chapters.length;
+
+      // Fanqie stockpile milestone bar (20k signing line / 100k debut recommendation line; 10k for short stories)
+      const totalW = b.total_words || 0;
+      const readyCh = b.chapters_ready || 0;
+      const mBox = document.getElementById('milestoneBox');
+      if (b.mode === 'short_story') {
+        const pct = Math.min(100, Math.round((totalW / 10000) * 100));
+        const stage = totalW >= 10000 ? '🏆 已达 1 万字爆款短故事线' : `冲刺 1 万字短篇完结 (${pct}%)`;
+        mBox.innerHTML = `
+          <div class="milestone-row"><span>🍅 短故事进度</span><span style="color:var(--tomato)">${stage}</span></div>
+          <div class="milestone-track"><div class="milestone-fill" style="width:${pct}%"></div></div>
+          <div class="milestone-sub"><span>已存 ${totalW} / 10,000 字</span><span>🟢 待发 ${readyCh} 章</span></div>`;
+      } else {
+        const pct = Math.min(100, Math.round((totalW / 100000) * 100));
+        let stage = `冲刺 2万申签 (${Math.min(100, Math.round((totalW / 20000) * 100))}%)`;
+        if (totalW >= 100000) stage = '🏆 已达 10万首秀线';
+        else if (totalW >= 20000) stage = `✅ 过申签 · 冲 10万首秀 (${pct}%)`;
+        mBox.innerHTML = `
+          <div class="milestone-row"><span>🍅 番茄存稿线</span><span style="color:${totalW >= 20000 ? 'var(--emerald)' : 'var(--tomato)'}">${stage}</span></div>
+          <div class="milestone-track">
+            <div class="milestone-fill" style="width:${pct}%"></div>
+            <div class="milestone-tick" title="2 万字申签线"></div>
+          </div>
+          <div class="milestone-sub"><span>2万申签 ｜ 10万首秀</span><span>🟢 待发 ${readyCh} 章</span></div>`;
+      }
+
+      const list = document.getElementById('chapterList');
+      if (!state.chapters.length) {
+        list.innerHTML = '<div style="padding:18px;text-align:center;font-size:12px;color:var(--muted)">暂无章节，点上方「✨续细纲」或「＋加章」</div>';
+        return;
+      }
+      const stLabels = { outline: ['b-outline','细纲'], draft: ['b-draft','草稿'], ready: ['b-ready','待发'], published: ['b-published','已发'] };
+      list.innerHTML = state.chapters.map(c => {
+        const [cls, txt] = stLabels[c.status] || ['b-outline', c.status];
+        const q = c.quality_report || {};
+        const qStr = q.score ? `· 质检${q.score}` : '';
+        return `
+          <div class="ch-item ${c.id === state.activeChapterId ? 'active' : ''}" onclick="selectChapter(${c.id})">
+            <div class="ch-item-top">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">第${c.chapter_no}章 ${esc(c.title)}</span>
+              <span class="badge ${cls}">${txt}</span>
+            </div>
+            <div class="ch-item-sub">
+              <span>${c.word_count || 0} 字 ${qStr}</span>
+              <span>${(c.used_meme_terms || []).length ? '🔥'+c.used_meme_terms.length+'梗' : ''}</span>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function clearEditor() {
+      state.activeChapterId = null;
+      document.getElementById('edChNo').textContent = '无章节';
+      document.getElementById('edTitle').value = '';
+      document.getElementById('edOutline').value = '';
+      document.getElementById('edHook').value = '';
+      document.getElementById('edContent').value = '';
+      document.getElementById('edWordCount').textContent = '0 字';
+    }
+
+    function selectChapter(chId) {
+      const ch = state.chapters.find(x => x.id === chId);
+      if (!ch) return;
+      state.activeChapterId = ch.id;
+      state.activeScenes = new Set(ch.scene_tags || []);
+      renderBookSidebar();
+
+      document.getElementById('edChNo').textContent = `第 ${ch.chapter_no} 章`;
+      document.getElementById('edTitle').value = ch.title || '';
+      document.getElementById('edOutline').value = ch.outline || '';
+      document.getElementById('edHook').value = ch.hook_plan || '';
+      document.getElementById('edContent').value = ch.content || '';
+      document.getElementById('edStatusSelect').value = ch.status || 'outline';
+      document.getElementById('edEmotionSelect').value = String(ch.emotion_score || 0);
+
+      const stMap = { outline: ['b-outline','细纲'], draft: ['b-draft','草稿'], ready: ['b-ready','待发番茄'], published: ['b-published','已上传'] };
+      const [sCls, sTxt] = stMap[ch.status] || ['b-outline', ch.status];
+      const sb = document.getElementById('edStatusBadge');
+      sb.className = `badge ${sCls}`;
+      sb.textContent = sTxt;
+
+      renderSceneBar();
+      updateLiveWordCount();
+      renderQualityReport(ch);
+      renderDeepReview(ch);
+      renderUsedMemes(ch);
+      document.getElementById('edSummaryText').textContent = ch.summary ? `本章记忆摘要：${ch.summary}` : '本章记忆摘要：写完正文后自动提取并回写人物/伏笔';
+      loadMemePreview();
+    }
+
+    function renderSceneBar() {
+      const box = document.getElementById('edSceneBar');
+      box.innerHTML = (state.meta.chapter_scenes || []).map(sc => `
+        <span class="scene-pill ${state.activeScenes.has(sc) ? 'active' : ''}" onclick="toggleScene('${esc(sc)}')">${esc(sc)}</span>
+      `).join('');
+    }
+    function toggleScene(sc) {
+      if (state.activeScenes.has(sc)) state.activeScenes.delete(sc);
+      else state.activeScenes.add(sc);
+      renderSceneBar();
+      loadMemePreview();
+    }
+
+    function updateLiveWordCount() {
+      const wc = (document.getElementById('edContent').value || '').replace(/\s+/g, '').length;
+      const target = (state.book && state.book.target_words_per_chapter) || 2300;
+      document.getElementById('edWordCount').textContent = `${wc} / ${target} 字`;
+    }
+
+    function renderQualityReport(ch) {
+      const q = ch.quality_report || {};
+      const badge = document.getElementById('edQualityBadge');
+      const banner = document.getElementById('edQualityBanner');
+      if (!ch.content || !q.level) {
+        badge.style.display = 'none';
+        banner.style.display = 'none';
+        return;
+      }
+      badge.style.display = 'inline-flex';
+      badge.className = `badge ${q.level === 'green' ? 'b-green' : (q.level === 'red' ? 'b-red' : 'b-yellow')}`;
+      badge.textContent = `${q.level === 'green' ? '🟢' : (q.level === 'red' ? '🔴' : '🟡')} 质检 ${q.score}分`;
+      banner.style.display = 'block';
+      if (q.issues && q.issues.length) {
+        banner.className = 'quality-banner qb-warn';
+        banner.innerHTML = `⚠️ <strong>番茄质检门禁提示</strong>：${esc(q.issues.join(' ｜ '))}`;
+      } else {
+        banner.className = 'quality-banner qb-ok';
+        banner.textContent = '✅ 番茄手机端排版、字数、去 AI 味黑名单与章尾钩子检查全部通过！';
+      }
+    }
+
+    function renderDeepReview(ch) {
+      const box = document.getElementById('edDeepReviewBox');
+      const r = ch.deep_review || {};
+      if (!r || !r.overall_score) { box.style.display = 'none'; return; }
+      box.style.display = 'block';
+      const cons = (r.consistency_issues || []).length ? `<div><strong>防吃书校验：</strong>${esc(r.consistency_issues.join('；'))}</div>` : '<div><strong>防吃书校验：</strong>✅ 无设定冲突与剧透</div>';
+      const fixes = (r.ai_flavor_fixes || []).length ? `<div><strong>AI 味改写建议：</strong>${esc(r.ai_flavor_fixes.slice(0,3).join(' ｜ '))}</div>` : '';
+      const rwBtn = r.rewrite_instruction
+        ? `<button class="btn-sm btn-primary" style="margin-top:6px" onclick="applyReviewFix()">🪄 按审稿建议一键精修</button>`
+        : '';
+      box.innerHTML =
+        `<div style="font-weight:800;color:#2952C8;margin-bottom:3px">🛡️ 三守卫联合审稿：${r.overall_score} 分 · ${esc(r.verdict || '')}</div>` +
+        cons +
+        (r.pacing_feedback ? `<div><strong>节奏与钩子：</strong>${esc(r.pacing_feedback)}</div>` : '') +
+        fixes + rwBtn;
+    }
+
+    async function triggerDeepReview() {
+      if (!state.activeChapterId) return;
+      await saveCurrentChapter(true);
+      const btn = document.getElementById('reviewBtn');
+      btn.disabled = true; btn.textContent = '⏳ 三守卫审稿中...';
+      try {
+        const res = await api(`/api/chapters/${state.activeChapterId}/deep-review`, { method: 'POST' });
+        const done = await pollJob(res.job_id);
+        if (done.status === 'failed') throw new Error(done.summary);
+        showToast(done.summary);
+        await selectBook(state.book.id);
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = '🛡️ 三守卫审稿'; }
+    }
+
+    async function applyReviewFix() {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      const instr = ch && ch.deep_review && ch.deep_review.rewrite_instruction;
+      if (!instr) return;
+      document.getElementById('edExtra').value = instr;
+      await triggerRevise('polish');
+    }
+
+    function renderUsedMemes(ch) {
+      const box = document.getElementById('edMemesUsedBar');
+      const terms = ch.used_meme_terms || [];
+      if (!terms.length) { box.style.display = 'none'; return; }
+      box.style.display = 'block';
+      box.innerHTML = '<span style="font-size:11px;font-weight:700;color:var(--muted);margin-right:6px">🔥 本章融入热梗：</span>' +
+        terms.map(t => `<span class="meme-chip">${esc(t)}</span>`).join('');
+    }
+
+    async function saveCurrentChapter(silent = false) {
+      if (!state.activeChapterId) return;
+      const payload = {
+        title: document.getElementById('edTitle').value.trim(),
+        scene_tags: Array.from(state.activeScenes),
+        outline: document.getElementById('edOutline').value.trim(),
+        hook_plan: document.getElementById('edHook').value.trim(),
+        content: document.getElementById('edContent').value,
+        emotion_score: parseInt(document.getElementById('edEmotionSelect').value || '0', 10),
+      };
+      const res = await api(`/api/chapters/${state.activeChapterId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      if (res.item) {
+        const idx = state.chapters.findIndex(x => x.id === res.item.id);
+        if (idx !== -1) state.chapters[idx] = res.item;
+        selectChapter(res.item.id);
+      }
+      if (!silent) showToast('章节已保存并重新质检');
+    }
+
+    async function quickSetEmotion(val) {
+      if (!state.activeChapterId) return;
+      const res = await api(`/api/chapters/${state.activeChapterId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ emotion_score: parseInt(val || '0', 10) }),
+      });
+      if (res.item) {
+        await selectBook(state.book.id);
+        showToast(`本章情绪爽点值已更新为 ${val >= 0 ? '+' + val : val}`);
+      }
+    }
+
+    function togglePacingPanel() {
+      const p = document.getElementById('pacingPanel');
+      p.style.display = p.style.display === 'none' ? 'block' : 'none';
+      if (p.style.display === 'block') renderPacingCurve();
+    }
+
+    function renderPacingCurve() {
+      const pacing = state.pacing || { emotion_curve: [], pacing_alerts: [] };
+      const curve = pacing.emotion_curve || [];
+      const alerts = pacing.pacing_alerts || [];
+
+      const topAlert = document.getElementById('edPacingAlertBanner');
+      if (alerts.length) {
+        topAlert.style.display = 'block';
+        topAlert.innerHTML = `🚨 <strong>节奏/伏笔强制预警（已自动注入写稿包）</strong>：${esc(alerts[0])}${alerts.length > 1 ? `（共 ${alerts.length} 条，点「📈 心电图」查看全部）` : ''}`;
+      } else {
+        topAlert.style.display = 'none';
+      }
+
+      const alertList = document.getElementById('pacingAlertsList');
+      alertList.innerHTML = alerts.length
+        ? alerts.map(a => `<div style="color:#B91C1C;margin-top:3px">• ${esc(a)}</div>`).join('')
+        : '<div style="color:var(--emerald)">✅ 当前节奏起伏与伏笔推进健康，无连续平淡或超时未收伏笔。</div>';
+
+      const svgBox = document.getElementById('pacingSvgBox');
+      if (!curve.length) {
+        svgBox.innerHTML = '<div style="font-size:12px;color:var(--muted)">暂无章节数据</div>';
+        return;
+      }
+      const w = Math.max(480, curve.length * 48 + 64);
+      const h = 114;
+      const padX = 50;
+      const midY = 56;
+      const scaleY = 8; // -5..+5 => +-40px
+      const pts = curve.map((c, i) => {
+        const x = padX + (curve.length === 1 ? 180 : (i * (w - padX - 28)) / (curve.length - 1));
+        const y = midY - (c.emotion_score || 0) * scaleY;
+        return { ...c, x: Math.round(x), y: Math.round(y) };
+      });
+      const poly = pts.map(p => `${p.x},${p.y}`).join(' ');
+      const circles = pts.map(p => {
+        const col = p.emotion_score >= 2 ? '#0F9D6B' : (p.emotion_score <= -2 ? '#E03E1F' : '#9CA3AF');
+        const activeR = p.id === state.activeChapterId ? 6.5 : 4.5;
+        return `<g style="cursor:pointer" onclick="selectChapter(${p.id})">
+          <title>第${p.chapter_no}章《${esc(p.title)}》情绪值:${p.emotion_score >= 0 ? '+'+p.emotion_score : p.emotion_score} (${p.word_count}字)</title>
+          <circle cx="${p.x}" cy="${p.y}" r="${activeR}" fill="${col}" stroke="#fff" stroke-width="1.5" />
+          <text x="${p.x}" y="${h - 6}" text-anchor="middle" font-size="10" fill="#6B7280">第${p.chapter_no}</text>
+          <text x="${p.x}" y="${p.y - 8}" text-anchor="middle" font-size="9.5" font-weight="700" fill="${col}">${p.emotion_score >= 0 ? '+'+p.emotion_score : p.emotion_score}</text>
+        </g>`;
+      }).join('');
+      svgBox.innerHTML = `
+        <svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block">
+          <line x1="34" y1="${midY}" x2="${w - 12}" y2="${midY}" stroke="#E5DFD2" stroke-dasharray="4 3" />
+          <text x="4" y="18" font-size="9" fill="#0F9D6B">+5爽</text>
+          <text x="10" y="${midY + 3}" font-size="9" fill="#9CA3AF">0</text>
+          <text x="4" y="${midY + 42}" font-size="9" fill="#E03E1F">-5压</text>
+          <polyline fill="none" stroke="#FF5533" stroke-width="2.2" points="${poly}" />
+          ${circles}
+        </svg>`;
+    }
+
+    // ---------- Multi-Book Matrix Scheduler Modal ----------
+
+    async function openMatrixModal() {
+      const res = await api('/api/matrix/overview');
+      const items = res.items || [];
+      const box = document.getElementById('matrixList');
+      if (!items.length) {
+        box.innerHTML = '<div style="padding:24px;text-align:center;color:var(--muted)">暂无书稿，点「✨ AI 一键立项开新书」开启你的第一本测爆款作品！</div>';
+      } else {
+        const alertBadge = {
+          critical: '<span class="badge b-red">🔴 0存稿断更告急</span>',
+          low: '<span class="badge b-yellow">🟡 低于警戒线</span>',
+          ok: '<span class="badge b-green">🟢 存稿充裕</span>',
+          paused: '<span class="badge b-outline">⏸️ 已暂停调度</span>',
+        };
+        box.innerHTML = items.map((b, idx) => `
+          <div class="matrix-card alert-${b.buffer_alert}">
+            <img src="${b.cover_url ? `${b.cover_url}?v=${encodeURIComponent(b.updated_at||'')}` : ''}" style="width:46px;height:62px;border-radius:6px;object-fit:cover;border:1px solid var(--border);background:#EAE4D7" />
+            <div style="flex:1;min-width:210px">
+              <div style="font-weight:800;font-size:13.5px;margin-bottom:3px">
+                #${idx + 1} ${esc(b.title)} ${alertBadge[b.buffer_alert] || ''}
+              </div>
+              <div style="font-size:11.5px;color:var(--muted);line-height:1.55">
+                ${esc(b.genre)} · 总字数 <strong>${b.total_words}</strong>（2万申签 ${b.milestone_pct_20k}% / 10万首秀 ${b.milestone_pct_100k}%）<br>
+                🟢 待发 <strong>${b.chapters_ready}</strong> 章（可撑 ${b.days_of_buffer} 天） · 📝 待写细纲 ${b.chapters_outline} 章 · ✅ 已发 ${b.chapters_published} 章
+                ${b.next_unwritten_chapter_no ? ` · 下一待写：第${b.next_unwritten_chapter_no}章` : ' · ⚠️ 需续写细纲'}
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px">
+              <label>P<input type="number" id="mxPrio_${b.id}" value="${b.priority}" min="1" max="10" style="width:48px;padding:3px 5px;margin-left:2px" title="优先级 1~10（越高越优先写）" /></label>
+              <label>日更<input type="number" id="mxDaily_${b.id}" value="${b.daily_target_chapters}" min="1" max="10" style="width:46px;padding:3px 5px;margin-left:2px" /></label>
+              <label>警戒<input type="number" id="mxBuf_${b.id}" value="${b.min_buffer_chapters}" min="0" max="60" style="width:48px;padding:3px 5px;margin-left:2px" title="待发少于此章数自动告警优先补稿" /></label>
+              <button class="btn-sm btn-primary" onclick="saveMatrixBook(${b.id})">存</button>
+              <button class="btn-sm" onclick="togglePauseMatrixBook(${b.id}, ${!b.paused})">${b.paused ? '▶️启用' : '⏸️暂停'}</button>
+              <button class="btn-sm btn-soft" onclick="closeModal('matrixModal');loadBooks(${b.id})">编辑</button>
+            </div>
+          </div>`).join('');
+      }
+      openModal('matrixModal');
+    }
+    async function saveMatrixBook(bookId) {
+      await api(`/api/books/${bookId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          priority: parseInt(document.getElementById(`mxPrio_${bookId}`).value || '5', 10),
+          daily_target_chapters: parseInt(document.getElementById(`mxDaily_${bookId}`).value || '2', 10),
+          min_buffer_chapters: parseInt(document.getElementById(`mxBuf_${bookId}`).value || '6', 10),
+        }),
+      });
+      showToast('✅ 矩阵调度参数已保存');
+      await openMatrixModal();
+      refreshMatrixAlertBadge();
+    }
+    async function togglePauseMatrixBook(bookId, paused) {
+      await api(`/api/books/${bookId}`, { method: 'PATCH', body: JSON.stringify({ paused }) });
+      showToast(paused ? '⏸️ 已暂停该书的 Agent 自动派单' : '▶️ 已恢复该书自动派单');
+      await openMatrixModal();
+      refreshMatrixAlertBadge();
+    }
+
+    // ---------- Chapter Revision Snapshots & Rollback ----------
+
+    async function openRevisionsModal() {
+      if (!state.activeChapterId) return;
+      const res = await api(`/api/chapters/${state.activeChapterId}/revisions`);
+      const items = res.items || [];
+      const curLen = (document.getElementById('edContent').value || '').replace(/\s+/g, '').length;
+      const srcMap = {
+        manual: ['b-outline', '手动保存前'],
+        ai_write: ['b-draft', 'AI 重写前'],
+        ai_revise: ['b-ready', 'AI 精修前'],
+        agent_submit: ['b-published', '写稿Agent提交前'],
+        pre_rollback: ['b-yellow', '回滚前备份'],
+      };
+      const box = document.getElementById('revisionsList');
+      box.innerHTML = items.length
+        ? items.map(r => {
+            const [cls, label] = srcMap[r.source] || ['b-outline', r.source];
+            const delta = r.word_count - curLen;
+            const deltaStr = delta === 0 ? '字数相同' : (delta > 0 ? `+${delta}字` : `${delta}字`);
+            return `
+              <div class="rev-item">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px">
+                  <div>
+                    <span class="badge ${cls}">${label}</span>
+                    <strong style="margin-left:4px">${esc(r.title)}</strong>
+                    <span style="font-size:11px;color:var(--muted);margin-left:6px">${r.word_count} 字（相对当前 ${deltaStr}）· ${esc(r.created_at)}</span>
+                  </div>
+                  <button class="btn-sm btn-soft" onclick="rollbackToRevision(${r.id})">⏪ 回滚到此版</button>
+                </div>
+                ${r.note ? `<div style="font-size:11px;color:var(--muted);margin-bottom:4px">备注：${esc(r.note)}</div>` : ''}
+                <div style="font-size:12px;color:#374151;background:#fff;border:1px solid var(--border);border-radius:8px;padding:7px 9px;max-height:92px;overflow-y:auto;white-space:pre-wrap;line-height:1.5">${esc((r.content || '').slice(0, 320))}${(r.content || '').length > 320 ? '…' : ''}</div>
+              </div>`;
+          }).join('')
+        : '<div style="padding:20px;text-align:center;color:var(--muted);font-size:12px">本章暂无历史版本快照（首次覆盖或精修正文时会自动备份）</div>';
+      openModal('revisionsModal');
+    }
+    async function rollbackToRevision(revId) {
+      if (!state.activeChapterId || !confirm('确定回滚到该历史版本吗？（当前版本也会自动备份一份）')) return;
+      await api(`/api/chapters/${state.activeChapterId}/revisions/${revId}/rollback`, { method: 'POST' });
+      closeModal('revisionsModal');
+      await selectBook(state.book.id);
+      showToast('⏪ 已成功回滚到选定历史版本并重新质检');
+    }
+
+    async function quickSetChapterStatus(st) {
+      if (!state.activeChapterId) return;
+      await saveCurrentChapter(true);
+      const res = await api(`/api/chapters/${state.activeChapterId}`, { method: 'PATCH', body: JSON.stringify({ status: st }) });
+      if (res.item) {
+        const idx = state.chapters.findIndex(x => x.id === res.item.id);
+        if (idx !== -1) state.chapters[idx] = res.item;
+        selectChapter(res.item.id);
+      }
+      showToast(st === 'ready' ? '🟢 已设为待发队列（外部发布 Agent 现在可以拉取上传番茄了）' : '状态已更新');
+    }
+
+    function copyCurrentChapter() {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      if (!ch) return;
+      const title = document.getElementById('edTitle').value.trim();
+      const content = document.getElementById('edContent').value.trim();
+      navigator.clipboard.writeText(`第${ch.chapter_no}章 ${title}\n\n${content}`).then(() => showToast('✅ 已复制番茄标准纯文本章节'));
+    }
+
+    async function removeCurrentChapter() {
+      if (!state.activeChapterId || !confirm('确定删除本章吗？')) return;
+      await api(`/api/chapters/${state.activeChapterId}`, { method: 'DELETE' });
+      state.activeChapterId = null;
+      await selectBook(state.book.id);
+      showToast('已删除');
+    }
+
+    // ---------- AI Actions ----------
+
+    async function runBookWizard() {
+      const premise = document.getElementById('wizPremise').value.trim();
+      if (premise.length < 5) { showToast('请先输入你的核心脑洞灵感'); return; }
+      const btn = document.getElementById('wizSubmitBtn');
+      btn.disabled = true; btn.textContent = '⏳ 正在生成书名/设定圣经/人物卡/前10章细纲...';
+      try {
+        const payload = {
+          premise,
+          mode: document.getElementById('wizMode').value,
+          genre: document.getElementById('wizGenre').value,
+          skill_preset_id: document.getElementById('wizSkill').value,
+          meme_intensity: document.getElementById('wizIntensity').value,
+          target_words_per_chapter: parseInt(document.getElementById('wizTargetWords').value || '2300', 10),
+          cover_style: document.getElementById('wizCoverStyle').value,
+        };
+        const res = await api('/api/books/init-wizard', { method: 'POST', body: JSON.stringify(payload) });
+        showToast(res.summary);
+        const done = await pollJob(res.job_id);
+        if (done.status === 'failed') throw new Error(done.summary);
+        closeModal('wizardModal');
+        document.getElementById('wizPremise').value = '';
+        showToast(done.summary);
+        await loadBooks(done.result && done.result.book ? done.result.book.id : null);
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = '🚀 AI 生成全套立项 + 黄金三章细纲'; }
+    }
+
+    async function triggerWriteChapter() {
+      if (!state.activeChapterId) return;
+      await saveCurrentChapter(true);
+      const btn = document.getElementById('writeChBtn');
+      btn.disabled = true; btn.textContent = '⏳ 正在组装记忆+捞热梗撰写正文...';
+      try {
+        const payload = {
+          extra_instruction: document.getElementById('edExtra').value.trim(),
+          auto_sync_state: true,
+          meme_query: document.getElementById('memeSearchQ').value.trim(),
+        };
+        const res = await api(`/api/chapters/${state.activeChapterId}/write`, { method: 'POST', body: JSON.stringify(payload) });
+        showToast(res.summary);
+        const done = await pollJob(res.job_id);
+        if (done.status === 'failed') throw new Error(done.summary);
+        showToast(done.summary);
+        await selectBook(state.book.id);
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = '✨ 记忆+融梗写本章'; }
+    }
+
+    async function triggerRevise(action) {
+      if (!state.activeChapterId) return;
+      await saveCurrentChapter(true);
+      const btnMap = { polish: ['polishBtn','🪄 去 AI 味精修'], expand: ['expandBtn','📈 细节扩写'], hook: ['hookBtn','🪝 重写章尾钩子'] };
+      const [bid, label] = btnMap[action];
+      const btn = document.getElementById(bid);
+      btn.disabled = true; btn.textContent = '⏳ 处理中...';
+      try {
+        const res = await api(`/api/chapters/${state.activeChapterId}/revise`, {
+          method: 'POST',
+          body: JSON.stringify({ action, extra_instruction: document.getElementById('edExtra').value.trim() }),
+        });
+        const done = await pollJob(res.job_id);
+        if (done.status === 'failed') throw new Error(done.summary);
+        showToast(done.summary);
+        await selectBook(state.book.id);
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = label; }
+    }
+
+    async function triggerSyncState() {
+      if (!state.activeChapterId) return;
+      await saveCurrentChapter(true);
+      const btn = document.getElementById('syncBtn');
+      btn.disabled = true; btn.textContent = '⏳ 提取记忆...';
+      try {
+        const res = await api(`/api/chapters/${state.activeChapterId}/sync-state`, { method: 'POST' });
+        const done = await pollJob(res.job_id);
+        if (done.status === 'failed') throw new Error(done.summary);
+        showToast(done.summary);
+        await selectBook(state.book.id);
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = '🧠 同步记忆'; }
+    }
+
+    function openOutlineModal() { openModal('outlineModal'); }
+    async function runExpandOutlines() {
+      if (!state.book) return;
+      const btn = document.getElementById('olSubmitBtn');
+      btn.disabled = true; btn.textContent = '⏳ 正在策划细纲...';
+      try {
+        const res = await api(`/api/books/${state.book.id}/outlines/generate`, {
+          method: 'POST',
+          body: JSON.stringify({
+            count: parseInt(document.getElementById('olCount').value || '8', 10),
+            direction_hint: document.getElementById('olHint').value.trim(),
+          }),
+        });
+        const done = await pollJob(res.job_id);
+        if (done.status === 'failed') throw new Error(done.summary);
+        closeModal('outlineModal');
+        showToast(done.summary);
+        await selectBook(state.book.id);
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = '🚀 生成细纲'; }
+    }
+
+    function openAddChapterModal() {
+      const nextNo = (state.chapters.reduce((m, c) => Math.max(m, c.chapter_no), 0)) + 1;
+      document.getElementById('acNo').value = nextNo;
+      document.getElementById('acTitle').value = '';
+      document.getElementById('acOutline').value = '';
+      openModal('addChapterModal');
+    }
+    async function saveAddChapter() {
+      if (!state.book) return;
+      const res = await api(`/api/books/${state.book.id}/chapters`, {
+        method: 'POST',
+        body: JSON.stringify({
+          chapter_no: parseInt(document.getElementById('acNo').value || '1', 10),
+          volume_title: document.getElementById('acVol').value.trim() || '第一卷',
+          title: document.getElementById('acTitle').value.trim() || '新章节',
+          outline: document.getElementById('acOutline').value.trim(),
+        }),
+      });
+      closeModal('addChapterModal');
+      await selectBook(state.book.id);
+      if (res.item) selectChapter(res.item.id);
+    }
+
+    // ---------- Right Panel: Meme Bridge, World Planner, Characters, Foreshadows ----------
+
+    function switchRightTab(tab) {
+      ['memes', 'world', 'chars', 'fs', 'tl'].forEach(t => {
+        document.getElementById(`rtab-${t}`).classList.toggle('active', t === tab);
+        document.getElementById(`rpane-${t}`).classList.toggle('active', t === tab);
+      });
+    }
+
+    function renderWorldPlanner() {
+      document.getElementById('worldCount').textContent = state.volumes.length + state.factions.length;
+      document.getElementById('volumesList').innerHTML = state.volumes.length
+        ? state.volumes.map(v => `
+            <div class="mini-card">
+              <div class="mini-card-head">
+                <span>📖 第${v.volume_no}卷 ${esc(v.title)}</span>
+                <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delVol(${v.id})">删</button>
+              </div>
+              <div style="color:var(--muted);font-size:11px">目标 ${Math.round((v.target_words||100000)/10000)} 万字${v.main_map ? ` · 地图：${esc(v.main_map)}` : ''}</div>
+              ${v.main_boss ? `<div><strong>核心对手：</strong>${esc(v.main_boss)}</div>` : ''}
+              ${v.goal ? `<div><strong>本卷目标：</strong>${esc(v.goal)}</div>` : ''}
+              ${v.climax ? `<div style="color:var(--tomato-dark)"><strong>卷末高潮：</strong>${esc(v.climax)}</div>` : ''}
+            </div>`).join('')
+        : '<div style="font-size:12px;color:var(--muted)">暂无卷纲（立项时 AI 自动生成，也可手动添加）</div>';
+
+      document.getElementById('factionsList').innerHTML = state.factions.length
+        ? state.factions.map(f => `
+            <div class="mini-card">
+              <div class="mini-card-head">
+                <span>🏯 ${esc(f.name)} <span class="badge b-outline">${esc(f.kind)}</span> <span class="badge ${f.relation==='敌对'?'b-red':(f.relation==='友善'?'b-green':'b-draft')}">${esc(f.relation)}</span></span>
+                <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delFac(${f.id})">删</button>
+              </div>
+              ${f.leaders ? `<div><strong>高层：</strong>${esc(f.leaders)}</div>` : ''}
+              ${f.territory ? `<div><strong>地盘：</strong>${esc(f.territory)}</div>` : ''}
+              ${f.resources ? `<div><strong>资源：</strong>${esc(f.resources)}</div>` : ''}
+              ${f.notes ? `<div style="color:var(--muted)">${esc(f.notes)}</div>` : ''}
+            </div>`).join('')
+        : '<div style="font-size:12px;color:var(--muted)">暂无势力地图（立项时 AI 自动生成，也可手动添加）</div>';
+    }
+    function openVolModal() {
+      const nextV = (state.volumes.reduce((m, v) => Math.max(m, v.volume_no), 0)) + 1;
+      document.getElementById('volNo').value = nextV;
+      document.getElementById('volWords').value = 100000;
+      ['volTitle','volMap','volBoss','volGoal','volClimax'].forEach(id => document.getElementById(id).value = '');
+      openModal('volModal');
+    }
+    async function saveVolume() {
+      const title = document.getElementById('volTitle').value.trim();
+      if (!title) { showToast('卷名不能为空'); return; }
+      await api(`/api/books/${state.book.id}/volumes`, {
+        method: 'POST',
+        body: JSON.stringify({
+          volume_no: parseInt(document.getElementById('volNo').value || '1', 10),
+          title,
+          target_words: parseInt(document.getElementById('volWords').value || '100000', 10),
+          main_map: document.getElementById('volMap').value.trim(),
+          main_boss: document.getElementById('volBoss').value.trim(),
+          goal: document.getElementById('volGoal').value.trim(),
+          climax: document.getElementById('volClimax').value.trim(),
+        }),
+      });
+      closeModal('volModal');
+      await selectBook(state.book.id);
+      showToast('卷纲已保存');
+    }
+    async function delVol(id) {
+      await api(`/api/volumes/${id}`, { method: 'DELETE' });
+      await selectBook(state.book.id);
+    }
+    function openFacModal() {
+      ['facName','facLeaders','facTerritory','facResources','facNotes'].forEach(id => document.getElementById(id).value = '');
+      document.getElementById('facKind').value = '宗门/组织';
+      document.getElementById('facRel').value = '中立';
+      openModal('facModal');
+    }
+    async function saveFaction() {
+      const name = document.getElementById('facName').value.trim();
+      if (!name) { showToast('势力名称不能为空'); return; }
+      await api(`/api/books/${state.book.id}/factions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          kind: document.getElementById('facKind').value.trim() || '宗门/组织',
+          leaders: document.getElementById('facLeaders').value.trim(),
+          territory: document.getElementById('facTerritory').value.trim(),
+          resources: document.getElementById('facResources').value.trim(),
+          relation: document.getElementById('facRel').value,
+          notes: document.getElementById('facNotes').value.trim(),
+        }),
+      });
+      closeModal('facModal');
+      await selectBook(state.book.id);
+      showToast('势力节点已保存');
+    }
+    async function delFac(id) {
+      await api(`/api/factions/${id}`, { method: 'DELETE' });
+      await selectBook(state.book.id);
+    }
+
+    async function loadMemePreview() {
+      if (!state.book) return;
+      const scenes = Array.from(state.activeScenes).join(',');
+      const q = document.getElementById('memeSearchQ').value.trim();
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      const chNo = ch ? ch.chapter_no : 0;
+      try {
+        const res = await api(`/api/books/${state.book.id}/memes/preview?scenes=${encodeURIComponent(scenes)}&q=${encodeURIComponent(q)}&chapter_no=${chNo}`);
+        document.getElementById('memeBridgeStatus').textContent =
+          res.source === 'meme-kb'
+            ? `🟢 已连 meme-kb（已自动避开近 ${state.book.meme_cooldown_chapters} 章用过的 ${res.cooled_count} 个梗）`
+            : `🟡 本地兜底梗库（可在 ⚙️ 设置配置 meme-kb 连接）`;
+        document.getElementById('memePreviewList').innerHTML = (res.items || []).map(m => `
+          <div class="mini-card" style="cursor:pointer" onclick="navigator.clipboard.writeText('${esc(m.term)}').then(()=>showToast('已复制梗词：${esc(m.term)}'))" title="点击复制梗词">
+            <div class="mini-card-head">
+              <span>🔥 ${esc(m.term)}</span>
+              <span class="badge ${m.source_type === 'trending' ? 'b-draft' : 'b-outline'}">${m.source_type === 'trending' ? '热榜' : '经典'}</span>
+            </div>
+            <div style="color:var(--muted)">${esc(m.meaning)}</div>
+            ${m.example_dialogue ? `<div style="margin-top:4px;color:var(--tomato-dark);font-size:11px">例：${esc(m.example_dialogue)}</div>` : ''}
+          </div>`).join('') || '<div style="font-size:12px;color:var(--muted)">暂无匹配热梗</div>';
+      } catch (e) {
+        document.getElementById('memeBridgeStatus').textContent = '热梗加载失败';
+      }
+    }
+
+    function renderCharacters() {
+      document.getElementById('charCount').textContent = state.characters.length;
+      document.getElementById('charsList').innerHTML = state.characters.length
+        ? state.characters.map(c => `
+            <div class="mini-card">
+              <div class="mini-card-head">
+                <span>${esc(c.name)} <span class="badge b-draft">${esc(c.role)}</span></span>
+                <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delChar(${c.id})">删</button>
+              </div>
+              ${c.realm_or_level ? `<div><strong>境界/身份：</strong>${esc(c.realm_or_level)}</div>` : ''}
+              ${c.location ? `<div><strong>位置：</strong>${esc(c.location)}</div>` : ''}
+              ${c.personality ? `<div><strong>性格：</strong>${esc(c.personality)}</div>` : ''}
+              ${c.items_or_abilities ? `<div><strong>能力/道具：</strong>${esc(c.items_or_abilities)}</div>` : ''}
+              ${c.relationships ? `<div><strong>关系：</strong>${esc(c.relationships)}</div>` : ''}
+            </div>`).join('')
+        : '<div style="font-size:12px;color:var(--muted)">暂无人物卡</div>';
+    }
+    function openCharModal() {
+      ['chName','chRealm','chLoc','chPers','chItems','chRel'].forEach(id => document.getElementById(id).value = '');
+      openModal('charModal');
+    }
+    async function saveCharacter() {
+      const name = document.getElementById('chName').value.trim();
+      if (!name) { showToast('姓名不能为空'); return; }
+      await api(`/api/books/${state.book.id}/characters`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          role: document.getElementById('chRole').value,
+          realm_or_level: document.getElementById('chRealm').value.trim(),
+          location: document.getElementById('chLoc').value.trim(),
+          personality: document.getElementById('chPers').value.trim(),
+          items_or_abilities: document.getElementById('chItems').value.trim(),
+          relationships: document.getElementById('chRel').value.trim(),
+        }),
+      });
+      closeModal('charModal');
+      await selectBook(state.book.id);
+      showToast('人物卡已保存');
+    }
+    async function delChar(id) {
+      await api(`/api/characters/${id}`, { method: 'DELETE' });
+      await selectBook(state.book.id);
+    }
+
+    function renderForeshadows() {
+      const openCnt = state.foreshadows.filter(f => f.status === 'open').length;
+      document.getElementById('fsCount').textContent = openCnt;
+      document.getElementById('fsList').innerHTML = state.foreshadows.length
+        ? state.foreshadows.map(f => `
+            <div class="mini-card" style="opacity:${f.status === 'resolved' ? '0.6' : '1'}">
+              <div class="mini-card-head">
+                <span>${f.status === 'open' ? '🟡' : '✅'} ${esc(f.title)}</span>
+                <div style="display:flex;gap:4px">
+                  <button class="btn-sm" style="padding:1px 6px" onclick="toggleFs(${f.id}, '${f.status === 'open' ? 'resolved' : 'open'}')">${f.status === 'open' ? '标已回收' : '重开'}</button>
+                  <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delFs(${f.id})">删</button>
+                </div>
+              </div>
+              <div style="color:var(--muted)">第 ${f.planted_chapter} 章埋下${f.resolved_chapter ? ` · 第 ${f.resolved_chapter} 章回收` : ''}</div>
+              ${f.details ? `<div style="margin-top:3px">${esc(f.details)}</div>` : ''}
+            </div>`).join('')
+        : '<div style="font-size:12px;color:var(--muted)">暂无伏笔记录</div>';
+    }
+    function openFsModal() {
+      document.getElementById('fsTitle').value = '';
+      document.getElementById('fsDetails').value = '';
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      document.getElementById('fsCh').value = ch ? ch.chapter_no : 1;
+      openModal('fsModal');
+    }
+    async function saveForeshadow() {
+      const title = document.getElementById('fsTitle').value.trim();
+      if (!title) { showToast('伏笔标题不能为空'); return; }
+      await api(`/api/books/${state.book.id}/foreshadows`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title,
+          planted_chapter: parseInt(document.getElementById('fsCh').value || '1', 10),
+          priority: document.getElementById('fsPrio').value,
+          details: document.getElementById('fsDetails').value.trim(),
+        }),
+      });
+      closeModal('fsModal');
+      await selectBook(state.book.id);
+    }
+    async function toggleFs(id, newStatus) {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      await api(`/api/foreshadows/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title: state.foreshadows.find(x => x.id === id).title, status: newStatus, resolved_chapter: newStatus === 'resolved' && ch ? ch.chapter_no : 0 }),
+      });
+      await selectBook(state.book.id);
+    }
+    async function delFs(id) {
+      await api(`/api/foreshadows/${id}`, { method: 'DELETE' });
+      await selectBook(state.book.id);
+    }
+
+    function renderTimelineEvents() {
+      const unrev = state.timeline_events.filter(e => !e.revealed).length;
+      document.getElementById('tlCount').textContent = unrev;
+      document.getElementById('tlList').innerHTML = state.timeline_events.length
+        ? state.timeline_events.map(e => `
+            <div class="mini-card" style="opacity:${e.revealed ? '0.6' : '1'}">
+              <div class="mini-card-head">
+                <span>${e.revealed ? '🔓' : '🔒'} 第${e.chapter_no}章 ${esc(e.in_world_time || '')}</span>
+                <div style="display:flex;gap:4px">
+                  <button class="btn-sm" style="padding:1px 6px" onclick="toggleTl(${e.id}, ${!e.revealed})">${e.revealed ? '设保密' : '标已揭晓'}</button>
+                  <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delTl(${e.id})">删</button>
+                </div>
+              </div>
+              <div><strong>👁️ 读者已知：</strong>${esc(e.reader_known || '无')}</div>
+              <div style="color:var(--tomato-dark)"><strong>🔒 幕后真相：</strong>${esc(e.author_truth)}</div>
+            </div>`).join('')
+        : '<div style="font-size:12px;color:var(--muted)">暂无双时间线记录（用于控制悬念与防提前剧透）</div>';
+    }
+    function openTlModal() {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      document.getElementById('tlCh').value = ch ? ch.chapter_no : 1;
+      document.getElementById('tlTime').value = '';
+      document.getElementById('tlReader').value = '';
+      document.getElementById('tlTruth').value = '';
+      openModal('tlModal');
+    }
+    async function saveTimelineEvent() {
+      const truth = document.getElementById('tlTruth').value.trim();
+      if (!truth) { showToast('幕后真相不能为空'); return; }
+      await api(`/api/books/${state.book.id}/timeline`, {
+        method: 'POST',
+        body: JSON.stringify({
+          chapter_no: parseInt(document.getElementById('tlCh').value || '1', 10),
+          in_world_time: document.getElementById('tlTime').value.trim(),
+          reader_known: document.getElementById('tlReader').value.trim(),
+          author_truth: truth,
+        }),
+      });
+      closeModal('tlModal');
+      await selectBook(state.book.id);
+    }
+    async function toggleTl(id, rev) {
+      const ev = state.timeline_events.find(x => x.id === id);
+      await api(`/api/timeline/${id}`, { method: 'PATCH', body: JSON.stringify({ author_truth: ev.author_truth, revealed: rev }) });
+      await selectBook(state.book.id);
+    }
+    async function delTl(id) {
+      await api(`/api/timeline/${id}`, { method: 'DELETE' });
+      await selectBook(state.book.id);
+    }
+
+    async function runDeconstructSkill() {
+      const sample_text = document.getElementById('dcSample').value.trim();
+      if (sample_text.length < 80) { showToast('请粘贴至少 80 字以上的爆款参考样章'); return; }
+      const btn = document.getElementById('dcBtn');
+      btn.disabled = true; btn.textContent = '⏳ AI 正在拆书提炼 Skill...';
+      try {
+        const res = await api('/api/skills/deconstruct', {
+          method: 'POST',
+          body: JSON.stringify({
+            sample_text,
+            skill_name: document.getElementById('dcName').value.trim(),
+            genre_hint: document.getElementById('dcGenre').value.trim(),
+          }),
+        });
+        const done = await pollJob(res.job_id);
+        if (done.status === 'failed') throw new Error(done.summary);
+        document.getElementById('dcSample').value = '';
+        showToast(done.summary);
+        await openSkillsModal();
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = '⚡ 一键拆书生成新 Skill'; }
+    }
+
+    // ---------- Book Bible & Cover Modal ----------
+
+    function openBookModal() {
+      const b = state.book;
+      if (!b) return;
+      const ts = encodeURIComponent(b.updated_at || '');
+      document.getElementById('bmCoverImg').src = b.cover_url ? `${b.cover_url}?v=${ts}` : '';
+      document.getElementById('bmCoverDownload').href = b.cover_url || '#';
+      document.getElementById('bmCoverStyle').value = b.cover_style || 'urban_neon';
+      document.getElementById('bmTitle').value = b.title || '';
+      document.getElementById('bmIntensity').value = b.meme_intensity || 'medium';
+      document.getElementById('bmCooldown').value = b.meme_cooldown_chapters ?? 15;
+      document.getElementById('bmTargetWords').value = b.target_words_per_chapter || 2300;
+      document.getElementById('bmBlurb').value = b.blurb || '';
+      document.getElementById('bmBible').value = b.story_bible || '';
+      document.getElementById('bmEval').value = b.golden_three_eval || '';
+      document.getElementById('bmAltTitles').innerHTML = (b.alt_titles || []).map(t =>
+        `<button class="btn-sm" onclick="document.getElementById('bmTitle').value='${esc(t)}'">🔄 ${esc(t)}</button>`
+      ).join('');
+      openModal('bookModal');
+    }
+    async function saveBookModal() {
+      const b = state.book;
+      await api(`/api/books/${b.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: document.getElementById('bmTitle').value.trim(),
+          meme_intensity: document.getElementById('bmIntensity').value,
+          meme_cooldown_chapters: parseInt(document.getElementById('bmCooldown').value || '15', 10),
+          target_words_per_chapter: parseInt(document.getElementById('bmTargetWords').value || '2300', 10),
+          blurb: document.getElementById('bmBlurb').value.trim(),
+          story_bible: document.getElementById('bmBible').value.trim(),
+          golden_three_eval: document.getElementById('bmEval').value.trim(),
+          cover_style: document.getElementById('bmCoverStyle').value,
+        }),
+      });
+      closeModal('bookModal');
+      await loadBooks(b.id);
+      showToast('书稿设定已保存');
+    }
+    async function rerenderBookCover() {
+      const b = state.book;
+      const st = document.getElementById('bmCoverStyle').value;
+      const res = await api(`/api/books/${b.id}/cover`, { method: 'POST', body: JSON.stringify({ cover_style: st }) });
+      const url = `${res.cover_url}?v=${Date.now()}`;
+      document.getElementById('bmCoverImg').src = url;
+      document.getElementById('sideCover').src = url;
+      showToast('✅ 已按 600×800 番茄标准重绘封面');
+    }
+    async function deleteCurrentBook() {
+      if (!state.book || !confirm(`确定永久删除《${state.book.title}》及全部章节吗？`)) return;
+      await api(`/api/books/${state.book.id}`, { method: 'DELETE' });
+      state.book = null;
+      closeModal('bookModal');
+      await loadBooks();
+    }
+
+    async function exportBook(kind) {
+      if (!state.book) return;
+      const headers = {};
+      if (state.token) headers['X-Admin-Token'] = state.token;
+      const res = await fetch(`/api/books/${state.book.id}/export/${kind}`, { headers });
+      if (!res.ok) { showToast('导出失败'); return; }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = kind === 'zip' ? `${state.book.title}_分章包.zip` : `${state.book.title}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('✅ 导出已开始');
+    }
+
+    // ---------- Skills, Settings, Agent Guide, Backup ----------
+
+    async function openSkillsModal() {
+      const res = await api('/api/skills');
+      state.skills = res.items || [];
+      document.getElementById('skSelect').innerHTML = state.skills.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+      renderSelectedSkill();
+      openModal('skillsModal');
+    }
+    function renderSelectedSkill() {
+      const id = document.getElementById('skSelect').value;
+      const sk = state.skills.find(x => x.id === id);
+      if (!sk) return;
+      document.getElementById('skName').value = sk.name;
+      document.getElementById('skDesc').value = sk.desc;
+      document.getElementById('skRules').value = sk.rules_markdown;
+    }
+    async function saveSkillPreset() {
+      const id = document.getElementById('skSelect').value;
+      await api('/api/skills', {
+        method: 'PUT',
+        body: JSON.stringify({
+          id,
+          name: document.getElementById('skName').value.trim(),
+          desc: document.getElementById('skDesc').value.trim(),
+          rules_markdown: document.getElementById('skRules').value.trim(),
+        }),
+      });
+      showToast('Skill 规则模板已保存');
+      await openSkillsModal();
+    }
+
+    async function openSettingsModal() {
+      try {
+        const s = await api('/api/settings');
+        document.getElementById('cfgLlmKey').value = '';
+        document.getElementById('cfgLlmHint').textContent = s.llm_configured ? `（已配置：${s.llm_api_key_masked}）` : '（未配置）';
+        document.getElementById('cfgBaseUrl').value = s.llm_base_url || 'https://api.deepseek.com';
+        document.getElementById('cfgOutlineModel').value = s.llm_outline_model || 'deepseek-chat';
+        document.getElementById('cfgWriteModel').value = s.llm_write_model || 'deepseek-chat';
+        document.getElementById('cfgMemeUrl').value = s.meme_kb_url || 'https://meme.cgzhm.top';
+        document.getElementById('cfgMemeKey').value = '';
+        document.getElementById('cfgMemeHint').textContent = s.meme_kb_api_key_masked ? `(${s.meme_kb_api_key_masked})` : '';
+        document.getElementById('cfgAuthor').value = s.author_name || '阿喵冲浪日记';
+        document.getElementById('cfgDomain').value = s.public_domain || 'novel.cgzhm.top';
+        document.getElementById('cfgWriterKey').value = '';
+        document.getElementById('cfgWriterHint').textContent = s.writer_api_key_configured ? `（已配置：${s.writer_api_key_masked}）` : '（未单独配置）';
+        document.getElementById('cfgPubKey').value = '';
+        document.getElementById('cfgPubHint').textContent = s.publisher_api_key_configured ? `（已配置：${s.publisher_api_key_masked}）` : '（未单独配置）';
+        openModal('settingsModal');
+      } catch (e) { showToast(e.message); }
+    }
+    function genRoleKey(inputId, prefix) {
+      const c = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+      let s = prefix || 'fns_';
+      for (let i = 0; i < 28; i++) s += c[Math.floor(Math.random() * c.length)];
+      document.getElementById(inputId).value = s;
+    }
+    async function saveSettings(silent = false) {
+      const payload = {
+        llm_base_url: document.getElementById('cfgBaseUrl').value.trim(),
+        llm_outline_model: document.getElementById('cfgOutlineModel').value.trim(),
+        llm_write_model: document.getElementById('cfgWriteModel').value.trim(),
+        meme_kb_url: document.getElementById('cfgMemeUrl').value.trim(),
+        author_name: document.getElementById('cfgAuthor').value.trim(),
+        public_domain: document.getElementById('cfgDomain').value.trim(),
+      };
+      const k1 = document.getElementById('cfgLlmKey').value.trim(); if (k1) payload.llm_api_key = k1;
+      const k2 = document.getElementById('cfgMemeKey').value.trim(); if (k2) payload.meme_kb_api_key = k2;
+      const kw = document.getElementById('cfgWriterKey').value.trim(); if (kw) payload.writer_api_key = kw;
+      const kp = document.getElementById('cfgPubKey').value.trim(); if (kp) payload.publisher_api_key = kp;
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
+      if (!silent) { closeModal('settingsModal'); showToast('配置已保存'); }
+    }
+    async function testLlm() {
+      try { await saveSettings(true); const r = await api('/api/settings/test-llm', { method: 'POST' }); showToast(r.message); }
+      catch (e) { showToast(e.message); }
+    }
+    async function testMemeKb() {
+      try { await saveSettings(true); const r = await api('/api/settings/test-meme-kb', { method: 'POST' }); showToast(r.message); loadMemePreview(); }
+      catch (e) { showToast(e.message); }
+    }
+
+    function renderAgentProtocolDoc() {
+      const domain = state.agentDomain || 'novel.cgzhm.top';
+      const tab = state.agentDocTab || 'writer';
+      document.getElementById('atab-writer').classList.toggle('active', tab === 'writer');
+      document.getElementById('atab-publisher').classList.toggle('active', tab === 'publisher');
+      if (tab === 'writer') {
+        document.getElementById('agentDocDesc').textContent =
+          '🔒 写稿 Agent 仅拥有创作与记忆维护权限（开书/卷纲/势力/人物/伏笔/双时间线/写稿提交），绝对不可调用 mark-published 或修改系统设置！';
+        document.getElementById('agentDocText').value =
+`【给服务器端「写稿 Agent」的专属协作协议】
+鉴权 Header：Authorization: Bearer <⚙️设置里的 writer_api_key>
+
+一、开新书前期 5 件套立项（书名简介 + 设定圣经 + 卷纲 + 势力地图 + 人物卡 + 前 10 章细纲）
+POST https://${domain}/api/agent/books
+Body JSON 示例：
+{
+  "title": "书名（15字内直给卖点）",
+  "mode": "serial",
+  "genre": "玄幻修仙",
+  "meme_intensity": "medium",
+  "blurb": "番茄高转化简介...",
+  "story_bible": "世界观/金手指规则/战力境界体系...",
+  "volumes": [{"volume_no": 1, "title": "第一卷 卷名", "target_words": 100000, "main_map": "...", "main_boss": "...", "goal": "...", "climax": "..."}],
+  "factions": [{"name": "势力名", "kind": "宗门", "leaders": "...", "territory": "...", "resources": "...", "relation": "敌对"}],
+  "characters": [{"name": "有辨识度新名字（禁用林凡/叶凡/陈默/苏清雪等撞车名）", "role": "主角", "realm_or_level": "..."}],
+  "foreshadows": [{"title": "伏笔", "details": "...", "planted_chapter": 1, "priority": "high"}],
+  "chapters": [{"chapter_no": 1, "title": "章名", "scene_tags": ["装逼打脸"], "outline": "...", "hook_plan": "..."}]
+}
+（增量维护也支持：PATCH /api/agent/books/{book_id}、POST /api/agent/books/{book_id}/volumes|factions|characters|foreshadows|timeline|chapters/batch-outlines）
+
+二、多书矩阵全自动写稿 + 防吃书回写闭环
+1. 拉取矩阵里最告急的一章完整写作包（自动按「存稿低于警戒线优先 → 优先级 P1~P10 → 跳过已暂停书籍」派单，已打包设定圣经+当前卷纲+势力地图+人物卡+伏笔+双时间线+节奏/伏笔超时预警+meme-kb热梗+40+去AI味黑名单+起名红线）：
+   GET https://${domain}/api/agent/next-task
+   （不传 book_id 自动按矩阵存稿告急度派单，也支持 ?book_id=1 或查矩阵总览 GET /api/matrix/overview）
+
+2. 用你的服务器 Agent 模型严格按 system_prompt + user_prompt 写完正文后提交入库（覆盖提交会自动留存版本快照）：
+   POST https://${domain}/api/agent/submit-chapter/{chapter_id}
+   Body JSON:
+   {
+     "title": "润色后的章名（不含第X章）",
+     "content": "完整番茄手机端纯文本正文（单段35~110字，2000~2600字）",
+     "used_meme_terms": ["草台班子"],
+     "summary": "60~120字本章剧情摘要",
+     "emotion_score": 3,
+     "emotion_note": "先抑后扬·当众算时薪打脸",
+     "character_updates": [{"name":"主角名","realm_or_level":"炼气三层","location":"..."}],
+     "faction_updates": [{"name":"势力名","relation":"敌对","notes":"本章冲突变化"}],
+     "new_foreshadows": [{"title":"新伏笔","details":"...","priority":"high"}],
+     "resolved_foreshadows": ["已回收旧伏笔标题"],
+     "timeline_event": {"in_world_time":"第三天夜","reader_known":"...","author_truth":"..."},
+     "status": "ready"
+   }
+   → 接口立即返回进阶 quality_report（含 AI 套话 / 句式开头单调 / 跨章口头禅复读 / 菜市场撞车名检查）：若 level != "green"，请根据 issues 自我返工后重新提交，达标再设 status="ready"！`;
+      } else {
+        document.getElementById('agentDocDesc').textContent =
+          '🔒 番茄发布 Agent 仅拥有待发队列只读权限与 mark-published 回写权限，绝对不可修改正文、大纲、人物设定或系统配置！';
+        document.getElementById('agentDocText').value =
+`【给服务器端「番茄发布 Agent」的专属接入协议】
+鉴权 Header：Authorization: Bearer <⚙️设置里的 publisher_api_key>
+
+1. 按章号从小到大拉取下一章状态为「🟢 待发 (ready)」的章节：
+   GET https://${domain}/api/chapters/latest?status=ready
+   （也可指定书 ID：?status=ready&book_id=1，或批量查看队列 GET /api/chapters/queue?status=ready&limit=10）
+
+   返回关键字段：
+   - item.id（章节 ID，回写时用）
+   - item.book_title / item.book_cover_url（书名与 600×800 封面地址）
+   - item.chapter_no / item.title / item.content（纯文本手机端排版正文，可直接填进番茄后台）
+   - item.word_count（非空白字数）
+
+2. 通过浏览器自动化写入 fanqienovel.com 番茄作家后台草稿箱（或定时发布，建议先存稿 3~5 万字再上线冲 2 万申签 / 10 万首秀）。
+
+3. 上传成功后回写已发布状态（避免重复发布）：
+   POST https://${domain}/api/chapters/{item.id}/mark-published
+   Body JSON:
+   {
+     "published_url": "番茄草稿箱/章节链接或发布时间备注"
+   }`;
+      }
+    }
+    function switchAgentDocTab(tab) {
+      state.agentDocTab = tab;
+      renderAgentProtocolDoc();
+    }
+    async function openAgentModal() {
+      state.agentDomain = 'novel.cgzhm.top';
+      try { const s = await api('/api/settings'); if (s.public_domain) state.agentDomain = s.public_domain.replace(/^https?:\/\//,'').replace(/\/$/,''); } catch {}
+      renderAgentProtocolDoc();
+      openModal('agentModal');
+    }
+
+    async function triggerBackup() {
+      try { const r = await api('/api/maintenance/backup', { method: 'POST' }); showToast(r.summary); }
+      catch (e) { showToast(e.message); }
+    }
+
+    async function bootstrap() {
+      state.meta = await (await fetch('/api/meta')).json();
+      fillStaticSelects();
+      if (state.meta.auth_required) document.getElementById('logoutBtn').style.display = 'inline-flex';
+      try { await loadBooks(); } catch {}
+    }
+    bootstrap();
+  </script>
+</body>
+</html>

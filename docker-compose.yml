@@ -1,0 +1,17 @@
+services:
+  fanqie-novel-studio:
+    build: .
+    container_name: fanqie-novel-studio
+    restart: unless-stopped
+    ports:
+      # 默认绑定 127.0.0.1:8081（配合 Cloudflare Tunnel 映射 novel.cgzhm.top，与 8080 的 meme-kb 互不冲突）
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-8081}:8080"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    environment:
+      - TZ=Asia/Shanghai
+      - DB_PATH=/app/data/novel_studio.db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
