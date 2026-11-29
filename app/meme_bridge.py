@@ -111,13 +111,16 @@ def test_meme_kb_connection(db_path: Optional[str] = None) -> Dict[str, Any]:
         return {"ok": False, "message": "未配置 meme-kb 地址"}
     try:
         with httpx.Client(timeout=8.0, follow_redirects=True) as client:
-            r = client.get(f"{cfg['url']}/api/memes?novel_usable=1&limit=3", headers=_headers(cfg["api_key"]))
+            r = client.get(
+                f"{cfg['url']}/api/memes?source_type=classic&novel_usable=1&limit=3",
+                headers=_headers(cfg["api_key"]),
+            )
             if r.status_code == 401:
                 return {"ok": False, "message": "连接成功但鉴权失败（401），请填入 meme-kb 的 API_KEY 或管理密码"}
             r.raise_for_status()
             data = r.json()
             total = int(data.get("total", 0))
-            return {"ok": True, "total": total, "message": f"已连上 meme-kb 热梗中台！当前网文可用热梗 {total} 条。"}
+            return {"ok": True, "total": total, "message": f"已连上 meme-kb 经典底库！当前网文可用经典梗 {total} 条。"}
     except Exception as e:
         return {"ok": False, "message": f"连接 meme-kb 失败：{e}"}
 
@@ -220,49 +223,50 @@ def fetch_memes_for_chapter(
         try:
             with httpx.Client(timeout=8.0, follow_redirects=True) as client:
                 hdrs = _headers(cfg["api_key"])
-                # 1. Pull scene-matched + genre-matched novel-usable memes across ALL chapter scene_tags
+                # 1. Pull scene-matched + genre-matched CLASSIC novel-usable memes across ALL chapter scene_tags
                 if scenes:
                     for sc in scenes:
                         r = client.get(
                             f"{cfg['url']}/api/memes",
-                            params={"genre": meme_genre, "scene": sc, "novel_usable": 1, "limit": 18},
+                            params={"genre": meme_genre, "scene": sc, "source_type": "classic", "novel_usable": 1, "limit": 18},
                             headers=hdrs,
                         )
                         if r.status_code == 200:
                             candidates.extend(r.json().get("items") or [])
                             source = "meme-kb"
-                # 2. Optional keyword search from chapter outline
+                # 2. Optional keyword search from chapter outline (classic only)
                 if query.strip():
                     r = client.get(
                         f"{cfg['url']}/api/memes",
-                        params={"q": query.strip()[:24], "novel_usable": 1, "limit": 12},
+                        params={"q": query.strip()[:24], "source_type": "classic", "novel_usable": 1, "limit": 12},
                         headers=hdrs,
                     )
                     if r.status_code == 200:
                         candidates.extend(r.json().get("items") or [])
                         source = "meme-kb"
-                # 3. Genre pool + universal classic pool + modest trending pool (novel_usable only!)
+                # 3. Classic genre pool + classic universal pool (platform-scraped trending memes excluded!)
                 for params in (
-                    {"genre": meme_genre, "novel_usable": 1, "limit": 28},
-                    {"genre": "全题材通用", "novel_usable": 1, "limit": 24},
-                    {"source_type": "trending", "novel_usable": 1, "limit": 10},
+                    {"genre": meme_genre, "source_type": "classic", "novel_usable": 1, "limit": 28},
+                    {"genre": "全题材通用", "source_type": "classic", "novel_usable": 1, "limit": 24},
                 ):
                     r = client.get(f"{cfg['url']}/api/memes", params=params, headers=hdrs)
                     if r.status_code == 200:
                         candidates.extend(r.json().get("items") or [])
                         source = "meme-kb"
 
-                # 4. Heavy-intensity (or narrow pool) union backfill: relax genre filter and union ALL chapter scene_tags
+                # 4. Heavy-intensity (or narrow pool) union backfill: relax genre filter and union ALL chapter scene_tags (classic only)
                 uncooled_preview = {
                     str(m.get("term") or "").strip()
                     for m in candidates
-                    if str(m.get("term") or "").strip() and str(m.get("term") or "").strip() not in cooled
+                    if str(m.get("source_type") or "classic") == "classic"
+                    and str(m.get("term") or "").strip()
+                    and str(m.get("term") or "").strip() not in cooled
                 }
                 if len(uncooled_preview) < max(heavy_floor, min_pool):
                     for sc in scenes:
                         r = client.get(
                             f"{cfg['url']}/api/memes",
-                            params={"scene": sc, "novel_usable": 1, "limit": 24},
+                            params={"scene": sc, "source_type": "classic", "novel_usable": 1, "limit": 24},
                             headers=hdrs,
                         )
                         if r.status_code == 200:
@@ -271,17 +275,23 @@ def fetch_memes_for_chapter(
                     uncooled_after = {
                         str(m.get("term") or "").strip()
                         for m in candidates
-                        if str(m.get("term") or "").strip() and str(m.get("term") or "").strip() not in cooled
+                        if str(m.get("source_type") or "classic") == "classic"
+                        and str(m.get("term") or "").strip()
+                        and str(m.get("term") or "").strip() not in cooled
                     }
                     if len(uncooled_after) < max(heavy_floor, min_pool):
-                        r = client.get(f"{cfg['url']}/api/memes", params={"novel_usable": 1, "limit": 36}, headers=hdrs)
+                        r = client.get(
+                            f"{cfg['url']}/api/memes",
+                            params={"source_type": "classic", "novel_usable": 1, "limit": 36},
+                            headers=hdrs,
+                        )
                         if r.status_code == 200:
                             candidates.extend(r.json().get("items") or [])
                             source = "meme-kb"
         except Exception as e:
             logger.warning("meme-kb fetch failed, using fallback memes: %s", e)
 
-    # Deduplicate & filter book-cooled memes (and defensively exclude non-novel-usable memes)
+    # Deduplicate & filter book-cooled memes (strictly classic library + novel_usable only; exclude all trending!)
     seen: Set[str] = set()
     fresh: List[Dict[str, Any]] = []
 
@@ -289,13 +299,13 @@ def fetch_memes_for_chapter(
 
     def _ingest(pool: List[Dict[str, Any]]) -> None:
         for m in pool:
+            if str(m.get("source_type") or "classic") != "classic":
+                continue
             if m.get("novel_usable") is False:
                 continue
             if str(m.get("usage_type") or "") in ("news_event", "niche_media"):
                 continue
             term = str(m.get("term") or "").strip()
-            if str(m.get("source_type") or "") == "trending" and len(term) >= 8:
-                continue
             if not term or term in seen or term in cooled:
                 continue
             seen.add(term)
@@ -304,7 +314,7 @@ def fetch_memes_for_chapter(
                     "term": term,
                     "meaning": str(m.get("meaning") or "").strip()[:160],
                     "example_dialogue": str(m.get("example_dialogue") or "").strip()[:160],
-                    "source_type": str(m.get("source_type") or "classic"),
+                    "source_type": "classic",
                     "genre_tags": list(m.get("genre_tags") or []),
                     "scene_tags": list(m.get("scene_tags") or []),
                     "cross_book_recent": term in matrix_soft_cooled,
@@ -326,15 +336,21 @@ def fetch_memes_for_chapter(
     )
     picked = scored[:eff_limit]
 
-    # Graceful fallback if every single meme happened to be cooled
-    if not picked and (candidates or FALLBACK_MEMES):
-        base = candidates or FALLBACK_MEMES
+    # Graceful fallback if every single meme happened to be cooled (strictly classic + novel_usable only)
+    if not picked:
+        classic_candidates = [
+            m for m in candidates
+            if str(m.get("source_type") or "classic") == "classic"
+            and m.get("novel_usable") is not False
+            and str(m.get("usage_type") or "") not in ("news_event", "niche_media")
+        ]
+        base = classic_candidates or FALLBACK_MEMES
         picked = [
             {
                 "term": str(m.get("term") or ""),
                 "meaning": str(m.get("meaning") or "")[:160],
                 "example_dialogue": str(m.get("example_dialogue") or "")[:160],
-                "source_type": str(m.get("source_type") or "classic"),
+                "source_type": "classic",
                 "genre_tags": list(m.get("genre_tags") or []),
                 "scene_tags": list(m.get("scene_tags") or []),
                 "cross_book_recent": False,

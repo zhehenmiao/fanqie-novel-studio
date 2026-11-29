@@ -1748,6 +1748,16 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
                         "genre_tags": ["全题材通用"],
                         "scene_tags": ["恋爱吃瓜"],
                     },
+                    {
+                        "term": "短热榜梗",
+                        "meaning": "即使标为网文可用，只要是平台热榜来源也不应被网文抽取",
+                        "example_dialogue": "",
+                        "source_type": "trending",
+                        "usage_type": "expression",
+                        "novel_usable": True,
+                        "genre_tags": ["全题材通用"],
+                        "scene_tags": ["细思极恐"],
+                    },
                 ],
             }
 
@@ -1779,10 +1789,12 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     )
     assert res["source"] == "meme-kb"
     assert captured_params and all(p.get("novel_usable") == 1 for _, p in captured_params)
+    assert all(p.get("source_type") == "classic" for _, p in captured_params)
     assert any(p.get("genre") == "规则悬疑" and p.get("scene") == "细思极恐" for _, p in captured_params)
     terms = [m["term"] for m in res["items"]]
     assert "规则就是用来卡Bug的" in terms
     assert "某明星官宣离婚引发热议" not in terms
+    assert "短热榜梗" not in terms
 
     # 3. Verify PATCH /api/chapters/{id} supports adding/editing/deleting used_meme_terms with dedup
     login = client.post("/api/auth/login", json={"password": "novelpass"})
