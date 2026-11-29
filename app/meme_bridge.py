@@ -159,14 +159,14 @@ def _score_meme_candidate(
     if scenes_set and (scenes_set & m_scenes):
         score += 20.0
 
-    # 3. Prefer concise usable idioms/memes over raw long trending news headlines
-    if src_type == "trending":
-        if len(term) <= 9:
-            score += 10.0
-        elif len(term) >= 12:
-            score -= 18.0
-    else:
-        score += 6.0
+    # 3. Time-decayed heat & recency preference (newer memes with higher heat_score naturally outrank ancient memes)
+    heat_val = int(m.get("heat_score") or 75)
+    score += (heat_val - 50) * 0.45
+    origin_year = int(m.get("origin_year") or 0)
+    if origin_year >= 2024:
+        score += 8.0
+    elif 2005 <= origin_year <= 2017:
+        score -= 10.0
 
     # 4. Matrix cross-book soft cooldown (demote memes already used in OTHER books over the last 4 days)
     if term in matrix_soft_cooled:
@@ -315,6 +315,8 @@ def fetch_memes_for_chapter(
                     "meaning": str(m.get("meaning") or "").strip()[:160],
                     "example_dialogue": str(m.get("example_dialogue") or "").strip()[:160],
                     "source_type": "classic",
+                    "heat_score": int(m.get("heat_score") or 75),
+                    "origin_year": int(m.get("origin_year") or 0),
                     "genre_tags": list(m.get("genre_tags") or []),
                     "scene_tags": list(m.get("scene_tags") or []),
                     "cross_book_recent": term in matrix_soft_cooled,
