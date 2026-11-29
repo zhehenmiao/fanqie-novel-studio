@@ -364,7 +364,9 @@
     }
     .mini-card-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: 800; margin-bottom: 4px; }
     .meme-chip {
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       padding: 2px 8px;
       border-radius: 999px;
       font-size: 11px;
@@ -373,6 +375,38 @@
       color: #C8375B;
       border: 1px solid #FFC7D5;
       margin: 2px 4px 2px 0;
+    }
+    .meme-chip-text { cursor: pointer; }
+    .meme-chip-text:hover { text-decoration: underline; }
+    .meme-chip-del {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: #C8375B;
+      font-size: 12px;
+      line-height: 1;
+      padding: 0;
+      cursor: pointer;
+    }
+    .meme-chip-del:hover { background: #FFD6E0; color: #9F1239; }
+    .meme-inline-add {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 4px;
+    }
+    .meme-inline-add input {
+      width: 118px;
+      padding: 2px 7px;
+      font-size: 11px;
+      border-radius: 999px;
+      border: 1px dashed #F4A3B8;
+      background: #FFF9FA;
     }
 
     /* Empty Onboarding */
@@ -1599,11 +1633,94 @@
 
     function renderUsedMemes(ch) {
       const box = document.getElementById('edMemesUsedBar');
-      const terms = ch.used_meme_terms || [];
-      if (!terms.length) { box.style.display = 'none'; return; }
-      box.style.display = 'block';
-      box.innerHTML = '<span style="font-size:11px;font-weight:700;color:var(--muted);margin-right:6px">🔥 本章融入热梗：</span>' +
-        terms.map(t => `<span class="meme-chip">${esc(t)}</span>`).join('');
+      const terms = (ch && ch.used_meme_terms) || [];
+      box.style.display = 'flex';
+      box.style.flexWrap = 'wrap';
+      box.style.alignItems = 'center';
+      box.style.gap = '4px';
+      const chipsHtml = terms.length
+        ? terms.map((t, idx) => `
+            <span class="meme-chip">
+              <span class="meme-chip-text" onclick="editUsedMeme(${idx})" title="点击修改该热梗词">${esc(t)}</span>
+              <button type="button" class="meme-chip-del" onclick="removeUsedMeme(${idx})" title="从本章移除">×</button>
+            </span>`).join('')
+        : '<span style="font-size:11px;color:var(--muted);margin-right:4px">暂无</span>';
+      box.innerHTML =
+        `<span style="font-size:11px;font-weight:700;color:var(--muted);margin-right:2px">🔥 本章融入热梗（点词可改 / ×删除）：</span>` +
+        chipsHtml +
+        `<span class="meme-inline-add">
+          <input type="text" id="newUsedMemeInput" placeholder="输入梗词回车添加..." onkeydown="if(event.key==='Enter'){event.preventDefault();addUsedMemeFromInput();}" />
+          <button type="button" class="btn-sm" style="padding:2px 8px;font-size:11px" onclick="addUsedMemeFromInput()">＋ 添加</button>
+        </span>`;
+    }
+
+    async function persistUsedMemes(nextTerms, toastMsg) {
+      if (!state.activeChapterId) return;
+      const cleaned = [];
+      const seen = new Set();
+      for (const raw of (nextTerms || [])) {
+        const s = String(raw || '').trim();
+        if (s && !seen.has(s)) { seen.add(s); cleaned.push(s); }
+      }
+      const res = await api(`/api/chapters/${state.activeChapterId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ used_meme_terms: cleaned.slice(0, 12) }),
+      });
+      if (res.item) {
+        const idx = state.chapters.findIndex(x => x.id === res.item.id);
+        if (idx !== -1) state.chapters[idx] = res.item;
+        renderUsedMemes(res.item);
+        renderBookSidebar();
+        loadMemePreview();
+        if (toastMsg) showToast(toastMsg);
+      }
+    }
+
+    async function removeUsedMeme(idx) {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      if (!ch) return;
+      const terms = [...(ch.used_meme_terms || [])];
+      const removed = terms.splice(idx, 1)[0];
+      try {
+        await persistUsedMemes(terms, `已从本章移除热梗「${removed}」（已同步释放冷却）`);
+      } catch (e) { showToast(e.message); }
+    }
+
+    async function editUsedMeme(idx) {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      if (!ch) return;
+      const terms = [...(ch.used_meme_terms || [])];
+      const oldVal = terms[idx] || '';
+      const nextVal = prompt('修改本章融入的热梗词（留空将删除该条）：', oldVal);
+      if (nextVal === null) return;
+      const trimmed = nextVal.trim();
+      if (!trimmed) {
+        terms.splice(idx, 1);
+      } else {
+        terms[idx] = trimmed;
+      }
+      try {
+        await persistUsedMemes(terms, trimmed ? `已修改为「${trimmed}」` : `已删除热梗「${oldVal}」`);
+      } catch (e) { showToast(e.message); }
+    }
+
+    async function addUsedMemeFromInput() {
+      const inp = document.getElementById('newUsedMemeInput');
+      if (!inp) return;
+      const raw = inp.value.trim();
+      if (!raw) return;
+      const parts = raw.split(/[，,、/]+/).map(s => s.trim()).filter(Boolean);
+      if (!parts.length) return;
+      await addUsedMemeTerms(parts);
+    }
+
+    async function addUsedMemeTerms(newTerms) {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      if (!ch) return;
+      const terms = [...(ch.used_meme_terms || []), ...newTerms];
+      try {
+        await persistUsedMemes(terms, `已记入本章热梗：${newTerms.join('、')}`);
+      } catch (e) { showToast(e.message); }
     }
 
     async function saveCurrentChapter(silent = false) {
@@ -2141,7 +2258,10 @@
           <div class="mini-card" style="cursor:pointer" onclick="navigator.clipboard.writeText('${esc(m.term)}').then(()=>showToast('已复制梗词：${esc(m.term)}'))" title="点击复制梗词">
             <div class="mini-card-head">
               <span>🔥 ${esc(m.term)}</span>
-              <span class="badge ${m.source_type === 'trending' ? 'b-draft' : 'b-outline'}">${m.source_type === 'trending' ? '热榜' : '经典'}</span>
+              <span style="display:inline-flex;align-items:center;gap:4px">
+                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:10px" onclick="event.stopPropagation();addUsedMemeTerms(['${esc(m.term)}'])" title="记入本章融入热梗">＋记入本章</button>
+                <span class="badge ${m.source_type === 'trending' ? 'b-draft' : 'b-outline'}">${m.source_type === 'trending' ? '热榜' : '经典'}</span>
+              </span>
             </div>
             <div style="color:var(--muted)">${esc(m.meaning)}</div>
             ${m.example_dialogue ? `<div style="margin-top:4px;color:var(--tomato-dark);font-size:11px">例：${esc(m.example_dialogue)}</div>` : ''}

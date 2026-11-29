@@ -1784,6 +1784,32 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     assert "规则就是用来卡Bug的" in terms
     assert "某明星官宣离婚引发热议" not in terms
 
+    # 3. Verify PATCH /api/chapters/{id} supports adding/editing/deleting used_meme_terms with dedup
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    bk = client.post(
+        "/api/agent/books",
+        headers=admin_h,
+        json={"title": "热梗删改测试书", "chapters": [{"chapter_no": 1, "title": "第一章"}]},
+    ).json()
+    ch_id = bk["chapters"][0]["id"]
+    p1 = client.patch(
+        f"/api/chapters/{ch_id}",
+        headers=admin_h,
+        json={"used_meme_terms": ["草台班子", "硬控三秒", "草台班子", "  "]},
+    )
+    assert p1.status_code == 200
+    assert p1.json()["item"]["used_meme_terms"] == ["草台班子", "硬控三秒"]
+
+    p2 = client.patch(
+        f"/api/chapters/{ch_id}",
+        headers=admin_h,
+        json={"used_meme_terms": ["红温破防"]},
+    )
+    assert p2.status_code == 200
+    assert p2.json()["item"]["used_meme_terms"] == ["红温破防"]
+
+
 
 
 

@@ -574,6 +574,7 @@ class ChapterUpdateReq(BaseModel):
     summary: Optional[str] = None
     status: Optional[str] = None
     published_url: Optional[str] = None
+    used_meme_terms: Optional[List[str]] = None
     emotion_score: Optional[int] = Field(default=None, ge=-5, le=5)
     emotion_note: Optional[str] = None
 
@@ -1314,6 +1315,15 @@ def edit_chapter(chapter_id: int, req: ChapterUpdateReq):
     if not ch:
         raise HTTPException(status_code=404, detail="未找到该章节")
     patch = req.model_dump(exclude_unset=True)
+    if "used_meme_terms" in patch:
+        seen_m: set = set()
+        cleaned_m: List[str] = []
+        for raw_t in (patch.get("used_meme_terms") or []):
+            ts = str(raw_t or "").strip()[:60]
+            if ts and ts not in seen_m:
+                seen_m.add(ts)
+                cleaned_m.append(ts)
+        patch["used_meme_terms"] = cleaned_m[:12]
     if patch.get("status") == "published":
         patch["published_at"] = now_iso()
     if "content" in patch and ch.get("content") and abs(len(str(patch["content"])) - len(str(ch["content"]))) >= 30:
