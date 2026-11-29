@@ -644,6 +644,10 @@ def test_matrix_scheduler_revisions_rollback_advanced_quality_and_pacing_alerts(
     assert len(ch12_pack["overdue_foreshadows"]) == 1
     assert "节奏与伏笔强制预警" in ch12_pack["memory_context"]
 
+    # Book overview must NOT count unwritten outlines (e.g., Ch 12 outline when only Ch 1..3 are written) as overdue!
+    c_detail = client.get(f"/api/books/{c_book_id}", headers=admin_h).json()
+    assert len(c_detail["pacing"]["overdue_foreshadows"]) == 0
+
 
 def test_toggleable_agent_permissions_and_newly_opened_writer_endpoints(client: TestClient):
     login = client.post("/api/auth/login", json={"password": "novelpass"})

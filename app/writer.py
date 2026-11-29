@@ -133,8 +133,11 @@ def analyze_pacing_and_foreshadows(
 ) -> Dict[str, Any]:
     """Build full-book emotion curve and detect flat pacing streaks & overdue open foreshadows."""
     sorted_chs = sorted(chapters, key=lambda c: int(c.get("chapter_no") or 0))
-    if target_chapter_no <= 0:
-        target_chapter_no = max((int(c.get("chapter_no") or 0) for c in sorted_chs), default=0) + 1
+    last_written_no = max(
+        (int(c.get("chapter_no") or 0) for c in sorted_chs if str(c.get("content") or "").strip()),
+        default=0,
+    )
+    is_overview = target_chapter_no <= 0
 
     emotion_curve: List[Dict[str, Any]] = []
     for c in sorted_chs:
@@ -154,10 +157,16 @@ def analyze_pacing_and_foreshadows(
         )
 
     pacing_alerts: List[str] = []
-    written_prev = [
-        x for x in emotion_curve
-        if x["chapter_no"] < target_chapter_no and x["word_count"] > 0
-    ]
+    if is_overview:
+        written_prev = [x for x in emotion_curve if x["word_count"] > 0]
+        ref_for_foreshadow = last_written_no
+    else:
+        written_prev = [
+            x for x in emotion_curve
+            if x["chapter_no"] < target_chapter_no and x["word_count"] > 0
+        ]
+        ref_for_foreshadow = target_chapter_no
+
     if len(written_prev) >= 3:
         last3 = written_prev[-3:]
         if all(abs(x["emotion_score"]) <= 1 for x in last3):
@@ -173,10 +182,10 @@ def analyze_pacing_and_foreshadows(
 
     overdue_foreshadows: List[Dict[str, Any]] = []
     for f in foreshadows:
-        if f.get("status") != "open":
+        if f.get("status") != "open" or ref_for_foreshadow <= 0:
             continue
-        planted = int(f.get("planted_chapter") or 1)
-        age = target_chapter_no - planted
+        planted = max(1, int(f.get("planted_chapter") or 1))
+        age = ref_for_foreshadow - planted
         prio = str(f.get("priority") or "normal")
         threshold = 10 if prio == "high" else 18
         if age >= threshold:
