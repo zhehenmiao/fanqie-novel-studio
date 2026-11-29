@@ -443,6 +443,7 @@ class BookCreateReq(BaseModel):
     target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
     min_words_per_chapter: int = Field(default=0, ge=0, le=5000)
     max_words_per_chapter: int = Field(default=0, ge=0, le=8000)
+    signing_target_words: int = Field(default=150000, ge=10000, le=1000000)
     blurb: str = ""
     tags: List[str] = Field(default_factory=list)
     premise: str = ""
@@ -467,6 +468,7 @@ class BookUpdateReq(BaseModel):
     target_words_per_chapter: Optional[int] = Field(default=None, ge=1000, le=5000)
     min_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=5000)
     max_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=8000)
+    signing_target_words: Optional[int] = Field(default=None, ge=10000, le=1000000)
     blurb: Optional[str] = None
     tags: Optional[List[str]] = None
     premise: Optional[str] = None
@@ -697,6 +699,7 @@ class AgentBookInitReq(BaseModel):
     target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
     min_words_per_chapter: int = Field(default=0, ge=0, le=5000)
     max_words_per_chapter: int = Field(default=0, ge=0, le=8000)
+    signing_target_words: int = Field(default=150000, ge=10000, le=1000000)
     blurb: str = ""
     tags: List[str] = Field(default_factory=list)
     premise: str = ""
@@ -1627,6 +1630,7 @@ def agent_create_book(req: AgentBookInitReq):
             "target_words_per_chapter": req.target_words_per_chapter,
             "min_words_per_chapter": req.min_words_per_chapter,
             "max_words_per_chapter": req.max_words_per_chapter,
+            "signing_target_words": req.signing_target_words,
             "blurb": req.blurb,
             "tags": req.tags,
             "premise": req.premise,

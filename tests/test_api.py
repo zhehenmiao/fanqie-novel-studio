@@ -1613,6 +1613,14 @@ def test_v3_1_refinements_volume_coverage_parallel_meme_stagger_status_slim_and_
     # Book 2 head-4 vs Book 3 head-4 must also have 0 overlap!
     assert set(heads[1]).isdisjoint(set(heads[2]))
 
+    # Verify default 150,000 signing target & dynamic matrix milestone percentage (and switching to 300k / 20k)
+    ov_v31 = client.get("/api/matrix/overview", headers=writer_h).json()["items"]
+    b2_ov = next(x for x in ov_v31 if x["id"] == bid2)
+    assert b2_ov["signing_target_words"] == 150000
+    assert "milestone_pct_signing" in b2_ov and b2_ov["milestone_pct_signing"] == b2_ov["milestone_pct_150k"]
+    upd_st = client.patch(f"/api/agent/books/{bid2}", headers=writer_h, json={"signing_target_words": 300000})
+    assert upd_st.status_code == 200 and upd_st.json()["item"]["signing_target_words"] == 300000
+
     # Item 3: DeepSeek daemon slims bloated items_or_abilities to <= 180 chars
     def _mock_slim(sys_p, user_p, **kwargs):
         return {

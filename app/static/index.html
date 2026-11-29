@@ -805,6 +805,14 @@
               <label>质检字数上限（0=自动 target+150）</label>
               <input type="number" id="bmMaxWords" min="0" max="8000" value="0" />
             </div>
+            <div class="form-group">
+              <label>🏆 番茄审签目标字数</label>
+              <select id="bmSigningTarget">
+                <option value="150000">15 万字（2026 Lv.0~1 完本审签默认）</option>
+                <option value="300000">30 万字（部分长篇分类完本审签）</option>
+                <option value="20000">2 万字（Lv.2+ 连载审签模式）</option>
+              </select>
+            </div>
           </div>
           <div class="form-group">
             <label>番茄高转化简介</label>
@@ -1374,17 +1382,36 @@
           <div class="milestone-track"><div class="milestone-fill" style="width:${pct}%"></div></div>
           <div class="milestone-sub"><span>已存 ${totalW} / 10,000 字</span><span>🟢 待发 ${readyCh} 章</span></div>`;
       } else {
-        const pct = Math.min(100, Math.round((totalW / 100000) * 100));
-        let stage = `冲刺 2万申签 (${Math.min(100, Math.round((totalW / 20000) * 100))}%)`;
-        if (totalW >= 100000) stage = '🏆 已达 10万首秀线';
-        else if (totalW >= 20000) stage = `✅ 过申签 · 冲 10万首秀 (${pct}%)`;
-        mBox.innerHTML = `
-          <div class="milestone-row"><span>🍅 番茄存稿线</span><span style="color:${totalW >= 20000 ? 'var(--emerald)' : 'var(--tomato)'}">${stage}</span></div>
-          <div class="milestone-track">
-            <div class="milestone-fill" style="width:${pct}%"></div>
-            <div class="milestone-tick" title="2 万字申签线"></div>
-          </div>
-          <div class="milestone-sub"><span>2万申签 ｜ 10万首秀</span><span>🟢 待发 ${readyCh} 章</span></div>`;
+        const signTarget = Math.max(10000, parseInt(b.signing_target_words || 150000, 10));
+        const signWan = Math.round(signTarget / 10000);
+        if (signTarget <= 20000) {
+          const pct = Math.min(100, Math.round((totalW / 100000) * 100));
+          let stage = `冲刺 2万连载审签 (${Math.min(100, Math.round((totalW / 20000) * 100))}%)`;
+          if (totalW >= 100000) stage = '🏆 已达 10万首秀线';
+          else if (totalW >= 20000) stage = `✅ 过2万审签 · 冲 10万首秀 (${pct}%)`;
+          mBox.innerHTML = `
+            <div class="milestone-row"><span>🍅 番茄存稿线</span><span style="color:${totalW >= 20000 ? 'var(--emerald)' : 'var(--tomato)'}">${stage}</span></div>
+            <div class="milestone-track">
+              <div class="milestone-fill" style="width:${pct}%"></div>
+              <div class="milestone-tick" style="left:20%" title="2 万字连载审签线"></div>
+            </div>
+            <div class="milestone-sub"><span>2万审签 ｜ 10万首秀</span><span>🟢 待发 ${readyCh} 章</span></div>`;
+        } else {
+          const pct = Math.min(100, Math.round((totalW / signTarget) * 100));
+          const midTarget = signTarget >= 300000 ? 150000 : 100000;
+          const midWan = Math.round(midTarget / 10000);
+          const tickPct = Math.round((midTarget / signTarget) * 100);
+          let stage = `冲刺 ${signWan}万完本审签 (${pct}%)`;
+          if (totalW >= signTarget) stage = `🏆 已达 ${signWan}万审签线（可完本送审）`;
+          else if (totalW >= midTarget) stage = `🔥 过${midWan}万中段 · 冲 ${signWan}万审签 (${pct}%)`;
+          mBox.innerHTML = `
+            <div class="milestone-row"><span>🍅 番茄审签线</span><span style="color:${totalW >= signTarget ? 'var(--emerald)' : 'var(--tomato)'}">${stage}</span></div>
+            <div class="milestone-track">
+              <div class="milestone-fill" style="width:${pct}%"></div>
+              <div class="milestone-tick" style="left:${tickPct}%" title="${midWan} 万字中段验证线"></div>
+            </div>
+            <div class="milestone-sub"><span>${midWan}万中段 ｜ ${signWan}万完本审签</span><span>🟢 待发 ${readyCh} 章</span></div>`;
+        }
       }
 
       const list = document.getElementById('chapterList');
@@ -1726,7 +1753,7 @@
                 ${b.retention_badge ? `<span class="badge ${b.retention_badge.includes('提权') ? 'b-green' : 'b-yellow'}" title="${esc(b.retention_hint || '')}">${esc(b.retention_badge)}</span>` : ''}
               </div>
               <div style="font-size:11.5px;color:var(--muted);line-height:1.55">
-                ${esc(b.genre)} · 总字数 <strong>${b.total_words}</strong>（2万申签 ${b.milestone_pct_20k}% / 10万首秀 ${b.milestone_pct_100k}%）<br>
+                ${esc(b.genre)} · 总字数 <strong>${b.total_words}</strong>（${Math.round((b.signing_target_words || 150000) / 10000)}万审签 <strong>${b.milestone_pct_signing ?? b.milestone_pct_150k ?? 0}%</strong> / 10万中段 ${b.milestone_pct_100k}%）<br>
                 🟢 待发 <strong>${b.chapters_ready}</strong> 章（可撑 ${b.days_of_buffer} 天） · 📝 待写细纲 ${b.chapters_outline} 章 · ✅ 已发 ${b.chapters_published} 章
                 ${b.status === 'completed' ? ' · 🏁 本书已完结' : (b.next_unwritten_chapter_no ? ` · 下一待写：第${b.next_unwritten_chapter_no}章` : ' · ⚠️ 需续写细纲')}
               </div>
@@ -2399,6 +2426,7 @@
       document.getElementById('bmTargetWords').value = b.target_words_per_chapter || 2300;
       document.getElementById('bmMinWords').value = b.min_words_per_chapter || 0;
       document.getElementById('bmMaxWords').value = b.max_words_per_chapter || 0;
+      if (document.getElementById('bmSigningTarget')) document.getElementById('bmSigningTarget').value = String(b.signing_target_words || 150000);
       document.getElementById('bmBlurb').value = b.blurb || '';
       document.getElementById('bmBible').value = b.story_bible || '';
       if (document.getElementById('bmStyleAnchor')) document.getElementById('bmStyleAnchor').value = b.style_anchor || '';
@@ -2437,6 +2465,7 @@
           target_words_per_chapter: parseInt(document.getElementById('bmTargetWords').value || '2300', 10),
           min_words_per_chapter: parseInt(document.getElementById('bmMinWords').value || '0', 10),
           max_words_per_chapter: parseInt(document.getElementById('bmMaxWords').value || '0', 10),
+          signing_target_words: parseInt((document.getElementById('bmSigningTarget') && document.getElementById('bmSigningTarget').value) || '150000', 10),
           blurb: document.getElementById('bmBlurb').value.trim(),
           story_bible: document.getElementById('bmBible').value.trim(),
           style_anchor: document.getElementById('bmStyleAnchor') ? document.getElementById('bmStyleAnchor').value.trim() : '',
@@ -2833,7 +2862,7 @@ Body JSON 示例：
    - item.chapter_no / item.title / item.content（纯文本手机端排版正文，可直接填进番茄后台）
    - item.word_count（非空白字数）
 
-2. 通过浏览器自动化写入 fanqienovel.com 番茄作家后台草稿箱（或定时发布，建议先存稿 3~5 万字再上线冲 2 万申签 / 10 万首秀）。
+2. 通过浏览器自动化写入 fanqienovel.com 番茄作家后台草稿箱（2026 新规：Lv.0~1 新号须写满 15 万字完本一次性审签，Lv.2+ 支持 2 万字连载审签）。
 
 3. 上传成功后回写已发布状态（避免重复发布）：
    POST https://${domain}/api/chapters/{item.id}/mark-published

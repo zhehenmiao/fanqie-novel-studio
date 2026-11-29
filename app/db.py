@@ -311,6 +311,8 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE books ADD COLUMN extra_skill_ids TEXT NOT NULL DEFAULT '[]'")
         if "style_anchor" not in bk_cols:
             conn.execute("ALTER TABLE books ADD COLUMN style_anchor TEXT NOT NULL DEFAULT ''")
+        if "signing_target_words" not in bk_cols:
+            conn.execute("ALTER TABLE books ADD COLUMN signing_target_words INTEGER NOT NULL DEFAULT 150000")
 
         char_cols = {r[1] for r in conn.execute("PRAGMA table_info(characters)").fetchall()}
         added_char_tier = "tier" not in char_cols
@@ -531,6 +533,7 @@ def _book_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["min_buffer_chapters"] = int(d.get("min_buffer_chapters") or 6)
     d["min_words_per_chapter"] = int(d.get("min_words_per_chapter") or 0)
     d["max_words_per_chapter"] = int(d.get("max_words_per_chapter") or 0)
+    d["signing_target_words"] = int(d.get("signing_target_words") or 150000)
     d["style_anchor"] = str(d.get("style_anchor") or "")
     return d
 
@@ -544,10 +547,10 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
             INSERT INTO books (
                 title, alt_titles, mode, genre, skill_preset_id, extra_skill_ids, meme_intensity,
                 meme_cooldown_chapters, target_words_per_chapter, min_words_per_chapter, max_words_per_chapter,
-                blurb, tags, premise, story_bible, style_anchor, golden_three_eval, cover_url, cover_style,
+                signing_target_words, blurb, tags, premise, story_bible, style_anchor, golden_three_eval, cover_url, cover_style,
                 status, priority, daily_target_chapters, min_buffer_chapters, paused,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(data.get("title") or "未命名新作").strip()[:60],
@@ -561,6 +564,7 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
                 max(800, min(8000, int(data.get("target_words_per_chapter", 2300)))),
                 max(0, min(8000, int(data.get("min_words_per_chapter", 0)))),
                 max(0, min(10000, int(data.get("max_words_per_chapter", 0)))),
+                max(10000, min(1000000, int(data.get("signing_target_words", 150000)))),
                 str(data.get("blurb") or "").strip(),
                 json.dumps(data.get("tags") or [], ensure_ascii=False),
                 str(data.get("premise") or "").strip(),
@@ -648,8 +652,8 @@ def update_book(book_id: int, patch: Dict[str, Any], db_path: Optional[str] = No
     allowed = {
         "title", "alt_titles", "mode", "genre", "skill_preset_id", "extra_skill_ids", "meme_intensity",
         "meme_cooldown_chapters", "target_words_per_chapter", "min_words_per_chapter", "max_words_per_chapter",
-        "blurb", "tags", "premise", "story_bible", "style_anchor", "golden_three_eval", "cover_url", "cover_style", "status",
-        "priority", "daily_target_chapters", "min_buffer_chapters", "paused",
+        "signing_target_words", "blurb", "tags", "premise", "story_bible", "style_anchor", "golden_three_eval",
+        "cover_url", "cover_style", "status", "priority", "daily_target_chapters", "min_buffer_chapters", "paused",
     }
     sets: List[str] = []
     vals: List[Any] = []
@@ -1914,6 +1918,9 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
                     "next_unwritten_chapter_id": nxt["id"] if nxt else None,
                     "next_unwritten_chapter_no": nxt["chapter_no"] if nxt else None,
                     "next_unwritten_title": nxt["title"] if nxt else "",
+                    "signing_target_words": max(10000, int(b.get("signing_target_words") or 150000)),
+                    "milestone_pct_signing": min(100, round(total_words * 100 / max(10000, int(b.get("signing_target_words") or 150000)))),
+                    "milestone_pct_150k": min(100, round(total_words / 1500)),
                     "milestone_pct_20k": min(100, round(total_words / 200)),
                     "milestone_pct_100k": min(100, round(total_words / 1000)),
                 }
