@@ -328,6 +328,8 @@ def init_db(db_path: Optional[str] = None) -> None:
 
         if added_char_tier or added_char_last_seen:
             _backfill_characters_in_conn(conn, promote_core=added_char_tier, scan_chapters=added_char_last_seen)
+        # Idempotently normalize legacy Chinese character.status values (e.g. '活跃') to canonical English enum
+        _normalize_existing_character_statuses_in_conn(conn)
 
         fac_cols = {r[1] for r in conn.execute("PRAGMA table_info(factions)").fetchall()}
         if "status" not in fac_cols:
@@ -678,7 +680,49 @@ def delete_book(book_id: int, db_path: Optional[str] = None) -> bool:
 # ---------- Characters CRUD & V3 State Ledger Helpers ----------
 
 VALID_CHAR_TIERS = {"core", "supporting", "archived"}
+VALID_CHAR_STATUSES = {"active", "dormant", "injured", "jailed", "dead", "retired"}
+CHAR_STATUS_NORMALIZE_MAP: Dict[str, str] = {
+    "active": "active", "活跃": "active", "正常": "active", "在场": "active",
+    "dormant": "dormant", "隐匿": "dormant", "休眠": "dormant", "失踪": "dormant", "闭关": "dormant", "蛰伏": "dormant",
+    "injured": "injured", "受伤": "injured", "重伤": "injured", "残废": "injured",
+    "jailed": "jailed", "被囚": "jailed", "关押": "jailed", "死牢": "jailed", "囚禁": "jailed", "入狱": "jailed", "被俘": "jailed",
+    "dead": "dead", "已死": "dead", "阵亡": "dead", "身亡": "dead", "死亡": "dead", "已故": "dead",
+    "retired": "retired", "退场": "retired", "失势": "retired", "流放": "retired", "离队": "retired", "归档": "retired",
+}
 INACTIVE_STATUS_KEYWORDS = ("dead", "jailed", "retired", "dormant", "已死", "阵亡", "身亡", "死牢", "关押", "被囚", "囚禁", "退场", "隐匿", "失势", "流放")
+
+
+def normalize_char_status(status: Optional[str]) -> str:
+    """Normalize Chinese/English character status to canonical English enum (active/dormant/injured/jailed/dead/retired)."""
+    raw = str(status or "").strip()
+    if not raw:
+        return "active"
+    low = raw.lower()
+    if low in CHAR_STATUS_NORMALIZE_MAP:
+        return CHAR_STATUS_NORMALIZE_MAP[low]
+    for kw, target in (
+        (("已死", "阵亡", "身亡", "死亡", "已故", "dead"), "dead"),
+        (("死牢", "关押", "被囚", "囚禁", "入狱", "被俘", "jail"), "jailed"),
+        (("重伤", "受伤", "残废", "injur"), "injured"),
+        (("隐匿", "休眠", "失踪", "闭关", "蛰伏", "dormant"), "dormant"),
+        (("退场", "失势", "流放", "离队", "归档", "retir"), "retired"),
+        (("活跃", "正常", "在场", "active"), "active"),
+    ):
+        if any(k in low for k in kw):
+            return target
+    return "active"
+
+
+def _normalize_existing_character_statuses_in_conn(conn: sqlite3.Connection) -> int:
+    rows = conn.execute("SELECT id, status FROM characters").fetchall()
+    changed = 0
+    for r in rows:
+        cur = str(r["status"] or "")
+        norm = normalize_char_status(cur)
+        if cur != norm:
+            conn.execute("UPDATE characters SET status = ? WHERE id = ?", (norm, int(r["id"])))
+            changed += 1
+    return changed
 
 
 def _is_core_role(role: str) -> bool:
@@ -687,10 +731,8 @@ def _is_core_role(role: str) -> bool:
 
 
 def is_inactive_char_status(status: str) -> bool:
-    s = str(status or "").strip().lower()
-    if not s or s in ("active", "活跃", "正常"):
-        return False
-    return any(k in s for k in INACTIVE_STATUS_KEYWORDS)
+    s = normalize_char_status(status)
+    return s in ("dead", "jailed", "retired", "dormant")
 
 
 def normalize_char_tier(tier: Optional[str], role: str = "") -> str:
@@ -703,6 +745,7 @@ def normalize_char_tier(tier: Optional[str], role: str = "") -> str:
 def _character_row(row: sqlite3.Row) -> Dict[str, Any]:
     d = dict(row)
     d["tier"] = str(d.get("tier") or ("core" if _is_core_role(d.get("role", "")) else "supporting"))
+    d["status"] = normalize_char_status(d.get("status"))
     d["aliases"] = _json_loads(d.get("aliases"), [])
     if not isinstance(d["aliases"], list):
         d["aliases"] = []
@@ -944,6 +987,7 @@ def upsert_character_with_diff(
             in_last_seen = int(data.get("last_seen_chapter") or 0)
             final_last_seen = max(ex["last_seen_chapter"], in_last_seen, chapter_no)
 
+            norm_status_in = normalize_char_status(data.get("status")) if str(data.get("status") or "").strip() else ""
             conn.execute(
                 """
                 UPDATE characters
@@ -972,7 +1016,7 @@ def upsert_character_with_diff(
                     str(data.get("location") or ""), str(data.get("location") or ""),
                     str(data.get("relationships") or ""), str(data.get("relationships") or ""),
                     str(data.get("items_or_abilities") or ""), str(data.get("items_or_abilities") or ""),
-                    str(data.get("status") or ""), str(data.get("status") or ""),
+                    norm_status_in, norm_status_in,
                     str(data.get("notes") or ""), str(data.get("notes") or ""),
                     final_tier,
                     json.dumps(new_aliases[:10], ensure_ascii=False),
@@ -1021,7 +1065,7 @@ def upsert_character_with_diff(
                 str(data.get("location") or ""),
                 str(data.get("relationships") or ""),
                 str(data.get("items_or_abilities") or ""),
-                str(data.get("status") or "活跃"),
+                normalize_char_status(data.get("status")),
                 str(data.get("notes") or ""),
                 tier_val,
                 json.dumps(aliases_val, ensure_ascii=False),
@@ -1053,7 +1097,7 @@ def update_character(char_id: int, patch: Dict[str, Any], db_path: Optional[str]
     for k, v in patch.items():
         if k in str_allowed and v is not None:
             sets.append(f"{k} = ?")
-            vals.append(str(v).strip())
+            vals.append(normalize_char_status(v) if k == "status" else str(v).strip())
     if patch.get("tier") is not None:
         t = str(patch["tier"]).strip().lower()
         if t in VALID_CHAR_TIERS:
@@ -2028,13 +2072,13 @@ def _detect_missing_compressions_in_conn(conn: sqlite3.Connection, book_id: int)
         "SELECT scope, volume_no, start_chapter, end_chapter FROM memory_summaries WHERE book_id = ?",
         (book_id,),
     ).fetchall()
-    arc_ranges = [(int(r["start_chapter"]), int(r["end_chapter"])) for r in existing if r["scope"] == "arc"]
+    covered_ranges = [(int(r["start_chapter"]), int(r["end_chapter"])) for r in existing if r["scope"] in ("arc", "volume")]
     vol_covered = {int(r["volume_no"]) for r in existing if r["scope"] == "volume"}
 
     max_block = (max_written // 10) * 10
     for end_ch in range(10, max_block + 1, 10):
         start_ch = end_ch - 9
-        covered = any(s <= start_ch and e >= end_ch for s, e in arc_ranges)
+        covered = any(s <= start_ch and e >= end_ch for s, e in covered_ranges)
         if not covered:
             vol_no = next((int(r["volume_no"]) for r in ch_rows if int(r["chapter_no"]) == end_ch), 1)
             alerts.append(

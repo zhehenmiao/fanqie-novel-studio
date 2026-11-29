@@ -216,12 +216,19 @@ def analyze_pacing_and_foreshadows(
                 f"【压抑过久警告】最近连续 3 章（{chs_str}）持续受压/危机，读者憋屈感过重！本章务必释放爽点反击（先抑后扬）！"
             )
 
-    if len(written_prev) >= 4:
+    if ref_for_foreshadow > 10 and len(written_prev) >= 4:
         last4 = written_prev[-4:]
         if all(x["emotion_score"] >= 4 for x in last4):
             chs_str = "、".join(f"第{x['chapter_no']}章" for x in last4)
             pacing_alerts.append(
-                f"【高潮过密防疲劳】最近连续 4 章（{chs_str}）均为核爆级高潮（情绪值 ≥ +4），易导致读者审美疲劳！建议本章适当穿插 1 章日常反差/蓄力铺垫。"
+                f"【高潮过密防疲劳】近 4 章（{chs_str}）连续高潮（情绪值 ≥ +4）易致爽感脱敏，建议本章或下章穿插 1 章危机压迫（-2）或轻松反差过渡（0~+1）蓄力！"
+            )
+
+    if ref_for_foreshadow > 15 and len(written_prev) >= 10:
+        last10 = written_prev[-10:]
+        if min(x["emotion_score"] for x in last10) > 0:
+            pacing_alerts.append(
+                "【缺乏波谷蓄力】近 10 章最低情绪值仍 > 0，缺乏高压蓄力波谷！建议在下一大高潮前安排 1 章「强敌掀底牌/绝境倒计时/惊天黑幕」类高能负分章（-1 ~ -3，严禁写成降智窝囊虐主）！"
             )
 
     overdue_foreshadows: List[Dict[str, Any]] = []
@@ -1174,6 +1181,13 @@ def build_chapter_writing_prompts(
 1. 本章正文务必写足 **{target_words - 150}~{target_words + 250} 字**（不能缩水敷衍！把核心冲突、打脸反应、人物微表情和心理活动写饱满）。
 2. 纯文本输出，**绝对不要出现** `#`、`**`、`>` 等 Markdown 符号，正文开头不要重复写「第X章 标题」。
 3. 每段严格控制在 **35~110 字**，人物对话必须单独成段，读起来极度丝滑。
+
+【情绪值 emotion_score 严格打分标尺（严防分数通胀，保持长篇波浪节奏）】
+- `-5 ~ -4`：极端绝境 / 至亲遇险 / 灭顶之灾；
+- `-3 ~ -1`：高压危机 / 绝境倒计时 / 沉重黑幕揭露（高能蓄力，绝不降智憋屈）；
+- `0 ~ +1`：轻松日常 / 情报推进 / 过渡铺垫；
+- `+2 ~ +3`：常规小打脸 / 阶段收获 / 爽点释放；
+- `+4 ~ +5`：仅保留给单元大反转或卷末核爆级总爆发（禁止章章都打 `+4/+5`）。
 
 请只输出一个合法 JSON 对象，格式如下：
 {{

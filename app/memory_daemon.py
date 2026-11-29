@@ -215,6 +215,7 @@ def run_post_submit_maintenance(
                     "tier": c["tier"],
                     "status": c["status"],
                     "aliases": c["aliases"],
+                    "items_or_abilities": str(c.get("items_or_abilities") or "")[:300],
                     "stats_json": c["stats_json"],
                     "milestones": c["milestones"][-2:],
                 }
@@ -232,8 +233,9 @@ def run_post_submit_maintenance(
                 '  "chapter_summary": "若原文尚未有摘要，给100字以内客观剧情摘要，否则留空",\n'
                 '  "character_updates": [\n'
                 '    {"name": "精准人名", "role": "主角/配角/反派", "tier": "supporting或archived(禁止对core降级)", '
-                '"status": "active/dormant/jailed/dead/retired", "aliases": ["新外号"], '
+                '"status": "严格英文枚举：active/dormant/injured/jailed/dead/retired", "aliases": ["新外号"], '
                 '"location": "", "realm_or_level": "", '
+                '"items_or_abilities": "若角色原字段冗长(>120字)或道具/能力变更，请去重瘦身仅保留当前有效能力、核心道具与关键身份(严格<=180字，剥离历史过程战绩)，无变化则留空", '
                 '"stats_patch": {"key": "新值或null表示已消耗"}, "milestone": "25字以内关键恩怨/变化"}\n'
                 "  ],\n"
                 '  "audit": {\n'
@@ -306,6 +308,12 @@ def run_post_submit_maintenance(
                         for rich_k in ("personality", "appearance", "notes"):
                             if existing.get(rich_k):
                                 safe_cu.pop(rich_k, None)
+
+                        # Enforce <= 180-char slimming cap on items_or_abilities when DeepSeek refreshes it
+                        if isinstance(safe_cu.get("items_or_abilities"), str) and safe_cu["items_or_abilities"].strip():
+                            safe_cu["items_or_abilities"] = safe_cu["items_or_abilities"].strip()[:180]
+                        elif len(str(existing.get("items_or_abilities") or "")) > 240:
+                            safe_cu["items_or_abilities"] = str(existing["items_or_abilities"]).strip()[:180]
 
                         if existing["id"] not in seen_updated_ids:
                             before_snapshot["updated_characters"].append(existing)

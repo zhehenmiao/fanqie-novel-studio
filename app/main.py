@@ -1603,6 +1603,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "memes": meme_res["items"],
         "meme_source": meme_res["source"],
         "matrix_soft_cooled_count": meme_res.get("matrix_soft_cooled_count", 0),
+        "inflight_demoted_count": meme_res.get("inflight_demoted_count", 0),
         "banned_cliches": AI_WEBNOVEL_CLICHES,
         "banned_names": BANNED_OVERUSED_NAMES,
         "system_prompt": prompts["system_prompt"],

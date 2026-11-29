@@ -1290,7 +1290,7 @@ def test_v3_deepseek_memory_daemon_guardrails_implicit_recall_and_revert(client:
     chars_map = {c["name"]: c for c in detail["characters"]}
     # 1. Core protagonist protected from death/archive, while valid stats_patch (incl. null delete!) & milestone applied!
     assert chars_map["周明"]["tier"] == "core"
-    assert chars_map["周明"]["status"] == "活跃"
+    assert chars_map["周明"]["status"] == "active"
     assert chars_map["周明"]["stats_json"]["cash"] == 250000
     assert "talisman" not in chars_map["周明"]["stats_json"]
     assert any("收购城东仓库" in m for m in chars_map["周明"]["milestones"])
@@ -1472,11 +1472,13 @@ def test_v3_long_run_hook_dedup_bidirectional_emotion_and_ssot_anchor_export(cli
     assert last_qr["level"] == "green"
     assert any("手机/警报突响断章" in w for w in last_qr.get("hook_warnings") or [])
 
-    # 5th chapter writing pack gets bidirectional fatigue alert (4 consecutive >=4 climaxes)!
+    # 5th chapter is <= Ch 10, so Rule A (after Ch 10) does NOT nag during Golden-10 momentum!
     pack5 = client.get(f"/api/agent/writing-pack/{bk['chapters'][4]['id']}", headers=writer_h).json()
-    assert any("高潮过密防疲劳" in a for a in pack5["pacing_alerts"])
+    assert not any("高潮过密防疲劳" in a for a in pack5["pacing_alerts"])
+    # Verify emotion_score calibration rubric is injected into system_prompt
+    assert "情绪值 emotion_score 严格打分标尺" in pack5["system_prompt"]
 
-    # SSOT anchor-safe export preserves hand-written notes outside STUDIO-SYNC block!
+    # SSOT anchor-safe export preserves hand-written notes outside STUDIO-SYNC block & renders uniform Chinese status!
     sync_path = Path(r"C:\Users\cheng\.gemini\antigravity\scratch\fanqie-novels-workspace\scripts\studio_sync.py")
     spec = importlib.util.spec_from_file_location("studio_sync_mod", sync_path)
     mod = importlib.util.module_from_spec(spec)
@@ -1488,10 +1490,11 @@ def test_v3_long_run_hook_dedup_bidirectional_emotion_and_ssot_anchor_export(cli
     # First export creates anchored files
     mod.export_book_docs_to_dir(bid, book_dir, detail_override=detail)
     p03 = book_dir / "03_characters.md"
-    assert "周明" in p03.read_text(encoding="utf-8") and "3000" in p03.read_text(encoding="utf-8")
+    p03_text = p03.read_text(encoding="utf-8")
+    assert "周明" in p03_text and "3000" in p03_text and "| 活跃 |" in p03_text
 
     # Add hand-written notes above and below anchors, then re-export -> hand-written notes preserved 100%!
-    original = p03.read_text(encoding="utf-8")
+    original = p03_text
     custom_note_top = "<!-- 作者手写顶部备忘：千万别忘了第二卷伏笔 -->\n"
     custom_note_bottom = "\n## ✍️ 手写人物关系草图\n周明 <-> 隐藏导师\n"
     p03.write_text(custom_note_top + original + custom_note_bottom, encoding="utf-8")
@@ -1501,6 +1504,143 @@ def test_v3_long_run_hook_dedup_bidirectional_emotion_and_ssot_anchor_export(cli
     assert "作者手写顶部备忘" in refreshed
     assert "手写人物关系草图" in refreshed
     assert "周明" in refreshed
+
+
+def test_v3_1_refinements_volume_coverage_parallel_meme_stagger_status_slim_and_emotion_rules(client: TestClient, monkeypatch):
+    from app import db as db_mod
+    from app import memory_daemon
+    from app import meme_bridge
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put(
+        "/api/settings",
+        headers=admin_h,
+        json={"writer_api_key": "fnw_v31", "llm_api_key": "sk-mock-v31"},
+    )
+    writer_h = {"Authorization": "Bearer fnw_v31"}
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
+    meme_bridge.clear_inflight_meme_leases()
+
+    # Create 3 concurrent books of the SAME genre to test:
+    # (1) Volume summary covering 1..10 clears Arc 1..10 compression_alert
+    # (2) Parallel next-task pulls across 3 books stagger head memes & apply in-flight soft lease
+    # (3) Character status canonical English enum + DeepSeek items_or_abilities slimming (<=180 chars)
+    # (4) Emotion Rule A (Ch > 10, 4 consecutive >= 4) & Rule B (Ch > 15, last 10 all > 0)
+    book_ids = []
+    for idx in range(1, 4):
+        res = client.post(
+            "/api/agent/books",
+            headers=writer_h,
+            json={
+                "title": f"并行测试书{idx}",
+                "genre": "都市脑洞",
+                "characters": [
+                    {
+                        "name": f"主角{idx}",
+                        "role": "主角",
+                        "status": "活跃",  # legacy Chinese input -> normalized to 'active'
+                        "items_or_abilities": "旧流水账战绩描述" * 35,  # > 240 chars -> should slim cleanly
+                    },
+                    {"name": f"反派{idx}", "role": "反派", "status": "重伤"},
+                ],
+                "chapters": [{"chapter_no": c, "title": f"第{c}章"} for c in range(1, 18)],
+            },
+        ).json()
+        bid = res["book"]["id"]
+        book_ids.append(bid)
+        # Verify canonical English status normalization in DB
+        chars_m = {c["name"]: c for c in res["characters"]}
+        assert chars_m[f"主角{idx}"]["status"] == "active"
+        assert chars_m[f"反派{idx}"]["status"] == "injured"
+
+    # Seed Book 2 with 12 written chapters + scope="volume" (1..10) -> NO 1..10 Arc compression alert!
+    bid2 = book_ids[1]
+    for cno in range(1, 13):
+        c_row = db_mod.upsert_chapter(
+            bid2,
+            {
+                "volume_no": 1 if cno <= 10 else 2,
+                "chapter_no": cno,
+                "title": f"第{cno}章",
+                "content": f"第{cno}章正文内容" * 30,
+                "summary": f"第{cno}章摘要",
+                "status": "ready",
+            },
+        )
+        db_mod.update_chapter(c_row["id"], {"emotion_score": 4 if cno >= 9 else 2})
+    assert client.post(
+        f"/api/agent/books/{bid2}/summaries",
+        headers=writer_h,
+        json={"scope": "volume", "volume_no": 1, "start_chapter": 1, "end_chapter": 10, "summary": "第一卷1~10章卷终遗产摘要，完整覆盖第一卷全部主线。"},
+    ).status_code == 200
+
+    pack_b2_ch13 = client.get(f"/api/agent/next-task?book_id={bid2}", headers=writer_h).json()
+    assert pack_b2_ch13["chapter"]["chapter_no"] == 13
+    # Item 1: volume(1..10) satisfies 1..10 coverage -> zero compression alerts!
+    assert pack_b2_ch13["compression_alerts"] == []
+    # Item 4 Rule A (Ch 13 > 10, last 4 Ch 9..12 all >= 4) -> triggers climax fatigue alert!
+    assert any("高潮过密防疲劳" in a for a in pack_b2_ch13["pacing_alerts"])
+    # Ch 13 <= 15 -> Rule B (after Ch 15) should NOT fire yet
+    assert not any("缺乏波谷蓄力" in a for a in pack_b2_ch13["pacing_alerts"])
+
+    # Push Book 2 to Ch 16 with Ch 6..15 all positive (>0) -> Rule B fires!
+    for cno in range(13, 16):
+        c_row = db_mod.upsert_chapter(
+            bid2,
+            {
+                "volume_no": 2,
+                "chapter_no": cno,
+                "title": f"第{cno}章",
+                "content": f"第{cno}章正文内容" * 30,
+                "summary": f"第{cno}章摘要",
+                "status": "ready",
+            },
+        )
+        db_mod.update_chapter(c_row["id"], {"emotion_score": 2})
+    pack_b2_ch16 = client.get(f"/api/agent/next-task?book_id={bid2}", headers=writer_h).json()
+    assert pack_b2_ch16["chapter"]["chapter_no"] == 16
+    assert any("缺乏波谷蓄力" in a for a in pack_b2_ch16["pacing_alerts"])
+
+    # Item 2: Parallel next-task across Book 1, 2, 3 -> head 4 memes do NOT collide!
+    meme_bridge.clear_inflight_meme_leases()
+    heads = []
+    for bid in book_ids:
+        pk = client.get(f"/api/agent/next-task?book_id={bid}", headers=writer_h).json()
+        heads.append([m["term"] for m in pk["memes"][:4]])
+    # Book 1 head-4 vs Book 2 head-4 must have 0 overlap (in-flight lease demotes Book 1's top 6!)
+    assert set(heads[0]).isdisjoint(set(heads[1]))
+    # Book 2 head-4 vs Book 3 head-4 must also have 0 overlap!
+    assert set(heads[1]).isdisjoint(set(heads[2]))
+
+    # Item 3: DeepSeek daemon slims bloated items_or_abilities to <= 180 chars
+    def _mock_slim(sys_p, user_p, **kwargs):
+        return {
+            "chapter_summary": "第1章摘要",
+            "character_updates": [
+                {
+                    "name": "主角1",
+                    "status": "active",
+                    "items_or_abilities": "当前核心能力：反内卷账本系统；核心道具：青铜怀表；身份：海城顾问（精简有效版）",
+                    "milestone": "完成首单收购",
+                }
+            ],
+            "audit": {"status": "clean", "continuity_issues": [], "spoiler_risks": [], "compliance_warnings": [], "ooc_notes": []},
+        }
+
+    monkeypatch.setattr(memory_daemon, "_call_deepseek_json", _mock_slim)
+    bid1 = book_ids[0]
+    b1_ch1 = client.get(f"/api/books/{bid1}", headers=writer_h).json()["chapters"][0]
+    sub = client.post(
+        f"/api/agent/submit-chapter/{b1_ch1['id']}",
+        headers=writer_h,
+        json={"content": _make_clean_green_prose(seed="主角1"), "status": "ready"},
+    )
+    assert sub.status_code == 200
+    b1_mc = next(c for c in client.get(f"/api/books/{bid1}", headers=writer_h).json()["characters"] if c["name"] == "主角1")
+    assert len(b1_mc["items_or_abilities"]) <= 180
+    assert "反内卷账本系统" in b1_mc["items_or_abilities"]
+
 
 
 

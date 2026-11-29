@@ -7,9 +7,11 @@ Pulls genre-matched & scene-matched memes in real time with:
 4. Intensity-aware candidate pool floor (medium >= 8, heavy >= 12)
 """
 
+import hashlib
 import logging
-import random
-from typing import Any, Dict, List, Optional, Set
+import threading
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
 import httpx
 
 from app.config import GENRE_TO_MEME_GENRE, settings
@@ -18,6 +20,40 @@ from app.db import get_all_app_settings, get_book_recent_used_memes, get_matrix_
 logger = logging.getLogger(__name__)
 
 INTENSITY_MIN_POOL = {"off": 0, "light": 6, "medium": 10, "heavy": 14}
+
+# 25-minute in-memory in-flight soft lease so parallel multi-book next-task pulls don't collide on head memes
+_INFLIGHT_LEASE_SEC = 25 * 60
+_inflight_lock = threading.Lock()
+_inflight_meme_leases: Dict[str, Tuple[int, float]] = {}  # term -> (book_id, expires_at)
+
+
+def clear_inflight_meme_leases() -> None:
+    with _inflight_lock:
+        _inflight_meme_leases.clear()
+
+
+def _get_other_books_inflight_leases(exclude_book_id: int) -> Set[str]:
+    now_ts = time.time()
+    out: Set[str] = set()
+    with _inflight_lock:
+        expired = [t for t, (_, exp) in _inflight_meme_leases.items() if exp <= now_ts]
+        for t in expired:
+            del _inflight_meme_leases[t]
+        for term, (bid, _exp) in _inflight_meme_leases.items():
+            if bid != exclude_book_id:
+                out.add(term)
+    return out
+
+
+def _record_inflight_leases(book_id: int, terms: List[str]) -> None:
+    if book_id <= 0 or not terms:
+        return
+    exp = time.time() + _INFLIGHT_LEASE_SEC
+    with _inflight_lock:
+        for t in terms:
+            tt = str(t or "").strip()
+            if tt:
+                _inflight_meme_leases[tt] = (int(book_id), exp)
 
 # Rich genre-tagged built-in fallback memes (used if meme-kb is unreachable or pool < intensity floor)
 FALLBACK_MEMES: List[Dict[str, Any]] = [
@@ -74,11 +110,21 @@ def test_meme_kb_connection(db_path: Optional[str] = None) -> Dict[str, Any]:
         return {"ok": False, "message": f"连接 meme-kb 失败：{e}"}
 
 
+def _deterministic_book_offset(book_id: int, chapter_no: int, term: str) -> float:
+    """Deterministic [0.0, 14.0) tie-breaker keyed by (book_id, chapter_no, term) so concurrent books naturally stagger head memes."""
+    digest = hashlib.md5(f"{book_id}:{chapter_no}:{term}".encode("utf-8")).digest()
+    val = int.from_bytes(digest[:4], "big") / 0xFFFFFFFF
+    return val * 14.0
+
+
 def _score_meme_candidate(
     m: Dict[str, Any],
     meme_genre: str,
     scenes_set: Set[str],
     matrix_soft_cooled: Set[str],
+    inflight_leased: Set[str],
+    book_id: int,
+    chapter_no: int,
 ) -> float:
     term = str(m.get("term") or "").strip()
     m_genres = set(m.get("genre_tags") or [])
@@ -86,7 +132,7 @@ def _score_meme_candidate(
     src_type = str(m.get("source_type") or "classic")
 
     score = 10.0
-    # 1. Genre relevance: strongly prefer exact genre or universal; demote mismatched niche genres (e.g. ACG in urban/xianxia)
+    # 1. Genre relevance: strongly prefer exact genre or universal; demote mismatched niche genres
     if meme_genre in m_genres:
         score += 32.0
     elif "全题材通用" in m_genres or not m_genres:
@@ -111,8 +157,12 @@ def _score_meme_candidate(
     if term in matrix_soft_cooled:
         score -= 36.0
 
-    # 5. Mild jitter for cross-chapter diversity
-    score += random.uniform(0.0, 6.5)
+    # 5. In-flight soft lease (demote head memes just dispatched to ANOTHER book within last 25 mins)
+    if term in inflight_leased:
+        score -= 32.0
+
+    # 6. Deterministic per-(book_id, chapter_no) stagger so same-tier uncooled memes naturally differ across books
+    score += _deterministic_book_offset(book_id, chapter_no, term)
     return score
 
 
@@ -127,9 +177,9 @@ def fetch_memes_for_chapter(
     meme_intensity: str = "medium",
     db_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Fetch genre+scene matched memes with book hard-cooldown, matrix soft-cooldown & intensity pool floor."""
+    """Fetch genre+scene matched memes with book hard-cooldown, matrix soft-cooldown, in-flight lease & deterministic stagger."""
     if meme_intensity == "off":
-        return {"source": "off", "cooled_count": 0, "matrix_soft_cooled_count": 0, "items": []}
+        return {"source": "off", "cooled_count": 0, "matrix_soft_cooled_count": 0, "inflight_demoted_count": 0, "items": []}
 
     min_pool = INTENSITY_MIN_POOL.get(meme_intensity, 10)
     eff_limit = max(limit, min_pool)
@@ -195,6 +245,8 @@ def fetch_memes_for_chapter(
     seen: Set[str] = set()
     fresh: List[Dict[str, Any]] = []
 
+    inflight_leased: Set[str] = _get_other_books_inflight_leases(exclude_book_id=book_id)
+
     def _ingest(pool: List[Dict[str, Any]]) -> None:
         for m in pool:
             term = str(m.get("term") or "").strip()
@@ -210,6 +262,7 @@ def fetch_memes_for_chapter(
                     "genre_tags": list(m.get("genre_tags") or []),
                     "scene_tags": list(m.get("scene_tags") or []),
                     "cross_book_recent": term in matrix_soft_cooled,
+                    "inflight_leased": term in inflight_leased,
                 }
             )
 
@@ -220,7 +273,9 @@ def fetch_memes_for_chapter(
 
     scored = sorted(
         fresh,
-        key=lambda m: _score_meme_candidate(m, meme_genre, scenes_set, matrix_soft_cooled),
+        key=lambda m: _score_meme_candidate(
+            m, meme_genre, scenes_set, matrix_soft_cooled, inflight_leased, book_id, current_chapter_no
+        ),
         reverse=True,
     )
     picked = scored[:eff_limit]
@@ -237,15 +292,20 @@ def fetch_memes_for_chapter(
                 "genre_tags": list(m.get("genre_tags") or []),
                 "scene_tags": list(m.get("scene_tags") or []),
                 "cross_book_recent": False,
+                "inflight_leased": False,
             }
             for m in base[:eff_limit]
             if m.get("term")
         ]
 
+    # Soft-lease top 6 dispatched memes for this book (25 mins) so parallel multi-book pulls stagger cleanly
+    _record_inflight_leases(book_id, [m["term"] for m in picked[:6]])
+
     return {
         "source": source,
         "cooled_count": len(cooled),
         "matrix_soft_cooled_count": len(matrix_soft_cooled),
+        "inflight_demoted_count": sum(1 for m in fresh if m.get("inflight_leased")),
         "min_pool_target": min_pool,
         "items": picked,
     }

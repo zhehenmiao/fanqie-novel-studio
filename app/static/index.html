@@ -2111,15 +2111,17 @@
     function renderCharacters() {
       document.getElementById('charCount').textContent = state.characters.length;
       const tierTag = { core: '<span class="badge b-ready">⭐核心</span>', supporting: '<span class="badge b-draft">配角</span>', archived: '<span class="badge b-outline">📦归档</span>' };
+      const statusLabel = { active: '活跃', dormant: '隐匿', injured: '受伤', jailed: '被囚', dead: '已死', retired: '退场' };
       document.getElementById('charsList').innerHTML = state.characters.length
         ? state.characters.map(c => {
             const stPairs = Object.entries(c.stats_json || {}).map(([k, v]) => `<span class="meme-chip" style="font-size:10.5px">${esc(k)}: ${esc(typeof v === 'object' ? JSON.stringify(v) : String(v))}</span>`).join('');
             const msHtml = (c.milestones || []).length ? `<div style="margin-top:3px;font-size:11px;color:#475569"><strong>恩怨/历程：</strong>${esc(c.milestones.join('；'))}</div>` : '';
             const nextTier = c.tier === 'archived' ? 'supporting' : 'archived';
+            const stDisplay = statusLabel[c.status] || c.status || '活跃';
             return `
             <div class="mini-card" style="opacity:${c.tier === 'archived' ? '0.68' : '1'}">
               <div class="mini-card-head">
-                <span>${esc(c.name)} ${tierTag[c.tier] || ''} <span class="badge b-outline">${esc(c.status || '活跃')}</span></span>
+                <span>${esc(c.name)} ${tierTag[c.tier] || ''} <span class="badge b-outline">${esc(stDisplay)}</span></span>
                 <div style="display:flex;gap:4px">
                   <button class="btn-sm" style="padding:1px 6px" onclick="toggleCharTier(${c.id}, '${nextTier}')" title="切换归档/激活状态">${c.tier === 'archived' ? '解冻' : '归档'}</button>
                   <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delChar(${c.id})">删</button>
