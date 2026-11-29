@@ -253,8 +253,9 @@ def save_uploaded_book_cover(
     raw_str = str(image_data or "").strip()
     if "," in raw_str and raw_str.lower().startswith("data:"):
         raw_str = raw_str.split(",", 1)[1]
+    raw_str = re.sub(r"\s+", "", raw_str)
     try:
-        raw_bytes = base64.b64decode(raw_str, validate=True)
+        raw_bytes = base64.b64decode(raw_str)
     except Exception:
         raise ValueError("图片数据编码无效，请选择正常的 PNG / JPG / WEBP 图片文件。")
     if not raw_bytes:

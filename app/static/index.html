@@ -712,8 +712,9 @@
       <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:14px">
         <div style="width:172px;text-align:center">
           <img id="bmCoverImg" src="" alt="书封" style="width:160px;height:213px;border-radius:10px;border:1px solid var(--border);object-fit:cover;margin-bottom:8px;cursor:pointer" onclick="document.getElementById('bmCoverFileInput').click()" title="点击可直接上传自定义封面" />
-          <input type="file" id="bmCoverFileInput" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="uploadCustomCover(this)" />
-          <button type="button" class="btn-sm btn-primary" style="width:100%;justify-content:center;margin-bottom:5px" onclick="document.getElementById('bmCoverFileInput').click()">📤 上传自定义封面</button>
+          <input type="file" id="bmCoverFileInput" accept="image/*" style="display:none" onchange="uploadCustomCover(this)" />
+          <button type="button" id="bmCoverUploadBtn" class="btn-sm btn-primary" style="width:100%;justify-content:center;margin-bottom:4px" onclick="document.getElementById('bmCoverFileInput').click()">📤 上传自定义封面</button>
+          <div id="bmCoverUploadStatus" style="font-size:11px;min-height:15px;margin-bottom:4px;color:var(--muted)"></div>
           <label style="display:flex;align-items:center;justify-content:center;gap:4px;font-size:11px;color:var(--muted);margin-bottom:8px;cursor:pointer">
             <input type="checkbox" id="bmCoverAutoFit" checked style="width:auto" />
             自动裁切 600×800
@@ -728,6 +729,10 @@
             <input type="text" id="bmTitle" />
           </div>
           <div id="bmAltTitles" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px"></div>
+          <div class="form-group">
+            <label>🎨 本书写作 Skill 模板（随时可给老书换绑，下一章立即可生效！）</label>
+            <select id="bmSkill"></select>
+          </div>
           <div class="form-row">
             <div class="form-group">
               <label>玩梗浓度</label>
@@ -935,15 +940,39 @@
 
   <!-- Skill Presets & Hit Deconstructor Modal -->
   <div class="modal-backdrop" id="skillsModal" onclick="if(event.target===this) closeModal('skillsModal')">
-    <div class="modal" style="max-width:760px">
-      <h2><span>🎨 番茄小说 Skill 规则库 & 爆款拆书提炼</span><button class="btn-sm" onclick="closeModal('skillsModal')">✕</button></h2>
+    <div class="modal" style="max-width:800px">
+      <h2>
+        <span>🎨 番茄小说 Skill 2.0 规则库 & 爆款拆书工厂</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button class="btn-sm btn-soft" onclick="upgradeOfficialSkills()" title="把全部 10 套官方番茄 2.0 模板一键同步到数据库（不影响自定义模板）">🔄 一键升级官方 2.0 模板</button>
+          <button class="btn-sm" onclick="closeModal('skillsModal')">✕</button>
+        </div>
+      </h2>
+
+      <div style="background:var(--indigo-soft);border:1px solid #C8DAFF;border-radius:12px;padding:10px 12px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:12px;font-weight:800;color:#2952C8">🌐 全站通用文风底规（自动叠加到全部已写与新开书稿，改完立即对所有书生效！）</span>
+          <button class="btn-sm btn-primary" onclick="saveGlobalRules()">保存全站底规</button>
+        </div>
+        <textarea id="skGlobalRules" rows="4" style="width:100%;font-size:12px;line-height:1.55"></textarea>
+      </div>
+
       <div class="form-group">
-        <label>选择规则模板</label>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+          <label style="margin-bottom:0">选择或新建单书专属 Skill 模板（共 <span id="skTotalCnt">0</span> 套）</label>
+          <div style="display:flex;gap:6px">
+            <button class="btn-sm" onclick="newCustomSkill()">＋ 新建自定义 Skill</button>
+            <button class="btn-sm btn-danger" onclick="deleteCurrentSkill()">🗑️ 删除当前</button>
+          </div>
+        </div>
         <select id="skSelect" onchange="renderSelectedSkill()"></select>
       </div>
-      <div class="form-group"><label>模板名称</label><input type="text" id="skName" /></div>
-      <div class="form-group"><label>简介</label><input type="text" id="skDesc" /></div>
-      <div class="form-group"><label>Skill 规则正文（Markdown，写大纲和写正文都会自动注入）</label><textarea id="skRules" rows="9" style="line-height:1.65"></textarea></div>
+      <div class="form-row">
+        <div class="form-group" style="flex:0.8"><label>Skill ID（英文标识）</label><input type="text" id="skId" /></div>
+        <div class="form-group" style="flex:1.4"><label>模板名称</label><input type="text" id="skName" /></div>
+      </div>
+      <div class="form-group"><label>适用题材与简介</label><input type="text" id="skDesc" /></div>
+      <div class="form-group"><label>Skill 规则正文（Markdown，写大纲/写正文/派给写稿Agent都会自动叠加注入）</label><textarea id="skRules" rows="8" style="line-height:1.65"></textarea></div>
       <div style="display:flex;justify-content:flex-end;margin-bottom:14px">
         <button class="btn-primary" onclick="saveSkillPreset()">保存当前规则模板</button>
       </div>
@@ -1161,6 +1190,7 @@
       fill('wizMode', state.meta.book_modes, x => x.name);
       fill('wizGenre', state.meta.novel_genres, x => `${x.name} — ${x.desc}`);
       fill('wizSkill', state.meta.skill_presets, x => x.name);
+      fill('bmSkill', state.meta.skill_presets, x => x.name);
       fill('wizIntensity', state.meta.meme_intensity_levels, x => x.name);
       fill('wizCoverStyle', state.meta.cover_styles, x => x.name);
       fill('bmIntensity', state.meta.meme_intensity_levels, x => x.name);
@@ -2102,8 +2132,10 @@
       const ts = encodeURIComponent(b.updated_at || '');
       document.getElementById('bmCoverImg').src = b.cover_url ? `${b.cover_url}?v=${ts}` : '';
       document.getElementById('bmCoverDownload').href = b.cover_url || '#';
-      document.getElementById('bmCoverStyle').value = b.cover_style || 'urban_neon';
+      document.getElementById('bmCoverUploadStatus').textContent = '';
+      document.getElementById('bmCoverStyle').value = (b.cover_style && b.cover_style !== 'custom') ? b.cover_style : 'urban_neon';
       document.getElementById('bmTitle').value = b.title || '';
+      if (document.getElementById('bmSkill')) document.getElementById('bmSkill').value = b.skill_preset_id || 'fanqie_brainhole';
       document.getElementById('bmIntensity').value = b.meme_intensity || 'medium';
       document.getElementById('bmCooldown').value = b.meme_cooldown_chapters ?? 15;
       document.getElementById('bmTargetWords').value = b.target_words_per_chapter || 2300;
@@ -2123,6 +2155,7 @@
         method: 'PATCH',
         body: JSON.stringify({
           title: document.getElementById('bmTitle').value.trim(),
+          skill_preset_id: document.getElementById('bmSkill').value,
           meme_intensity: document.getElementById('bmIntensity').value,
           meme_cooldown_chapters: parseInt(document.getElementById('bmCooldown').value || '15', 10),
           target_words_per_chapter: parseInt(document.getElementById('bmTargetWords').value || '2300', 10),
@@ -2149,36 +2182,95 @@
       if (state.book) state.book.cover_url = res.cover_url;
       showToast('✅ 已按 600×800 番茄标准重绘封面');
     }
+    function _compressImageToDataUrl(file, autoFit) {
+      return new Promise((resolve, reject) => {
+        const objUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          try {
+            let tw, th, sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+            if (autoFit) {
+              tw = 600; th = 800;
+              const targetRatio = tw / th;
+              const srcRatio = sw / sh;
+              if (srcRatio > targetRatio) {
+                const newSw = Math.round(sh * targetRatio);
+                sx = Math.round((sw - newSw) / 2);
+                sw = newSw;
+              } else {
+                const newSh = Math.round(sw / targetRatio);
+                sy = Math.round((sh - newSh) / 2);
+                sh = newSh;
+              }
+            } else {
+              const scale = Math.min(1, 1200 / sw, 1600 / sh);
+              tw = Math.max(1, Math.round(sw * scale));
+              th = Math.max(1, Math.round(sh * scale));
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = tw;
+            canvas.height = th;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#14161E';
+            ctx.fillRect(0, 0, tw, th);
+            ctx.drawImage(img, sx, sy, sw, sh, 0, 0, tw, th);
+            let dataUrl = canvas.toDataURL('image/png');
+            if (dataUrl.length > 1200000) {
+              dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+            }
+            URL.revokeObjectURL(objUrl);
+            resolve(dataUrl);
+          } catch (err) {
+            URL.revokeObjectURL(objUrl);
+            reject(err);
+          }
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(objUrl);
+          // Fallback to raw FileReader if browser Image decode fails
+          const r = new FileReader();
+          r.onload = () => resolve(r.result);
+          r.onerror = () => reject(new Error('浏览器无法读取该图片文件'));
+          r.readAsDataURL(file);
+        };
+        img.src = objUrl;
+      });
+    }
+
     async function uploadCustomCover(inputEl) {
       const file = inputEl.files && inputEl.files[0];
       if (!file || !state.book) return;
-      if (file.size > 10 * 1024 * 1024) {
-        showToast('❌ 图片超过 10MB，请先压缩后再上传');
-        inputEl.value = '';
-        return;
-      }
+      const btn = document.getElementById('bmCoverUploadBtn');
+      const statusEl = document.getElementById('bmCoverUploadStatus');
       const autoFit = !!document.getElementById('bmCoverAutoFit').checked;
-      const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          const res = await api(`/api/books/${state.book.id}/cover/upload`, {
-            method: 'POST',
-            body: JSON.stringify({ image_data: reader.result, auto_fit: autoFit }),
-          });
-          const url = `${res.cover_url}?v=${Date.now()}`;
-          document.getElementById('bmCoverImg').src = url;
-          document.getElementById('sideCover').src = url;
-          document.getElementById('bmCoverDownload').href = res.cover_url;
-          state.book.cover_url = res.cover_url;
-          const sz = res.size ? `${res.size[0]}×${res.size[1]}` : '';
-          showToast(`✅ 自定义封面已保存（${sz}）`);
-        } catch (e) {
-          showToast(e.message || '封面上传失败');
-        } finally {
-          inputEl.value = '';
-        }
-      };
-      reader.readAsDataURL(file);
+      btn.disabled = true;
+      btn.textContent = '⏳ 压缩上传中...';
+      statusEl.style.color = 'var(--muted)';
+      statusEl.textContent = '正在处理并上传图片...';
+      try {
+        const dataUrl = await _compressImageToDataUrl(file, autoFit);
+        const res = await api(`/api/books/${state.book.id}/cover/upload`, {
+          method: 'POST',
+          body: JSON.stringify({ image_data: dataUrl, auto_fit: autoFit }),
+        });
+        const url = `${res.cover_url}?v=${Date.now()}`;
+        document.getElementById('bmCoverImg').src = url;
+        document.getElementById('sideCover').src = url;
+        document.getElementById('bmCoverDownload').href = res.cover_url;
+        state.book.cover_url = res.cover_url;
+        const sz = res.size ? `${res.size[0]}×${res.size[1]}` : '';
+        statusEl.style.color = 'var(--emerald)';
+        statusEl.textContent = `✅ 上传成功 (${sz})`;
+        showToast(`✅ 自定义封面已保存（${sz}）`);
+      } catch (e) {
+        statusEl.style.color = '#C93333';
+        statusEl.textContent = `❌ ${e.message || '上传失败'}`;
+        showToast(`上传失败：${e.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '📤 上传自定义封面';
+        inputEl.value = '';
+      }
     }
     async function deleteCurrentBook() {
       if (!state.book || !confirm(`确定永久删除《${state.book.title}》及全部章节吗？`)) return;
@@ -2211,6 +2303,10 @@
     async function openSkillsModal() {
       const res = await api('/api/skills');
       state.skills = res.items || [];
+      state.meta.skill_presets = state.skills;
+      fillStaticSelects();
+      document.getElementById('skGlobalRules').value = res.global_writing_rules || '';
+      document.getElementById('skTotalCnt').textContent = state.skills.length;
       document.getElementById('skSelect').innerHTML = state.skills.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
       renderSelectedSkill();
       openModal('skillsModal');
@@ -2219,22 +2315,53 @@
       const id = document.getElementById('skSelect').value;
       const sk = state.skills.find(x => x.id === id);
       if (!sk) return;
+      document.getElementById('skId').value = sk.id;
       document.getElementById('skName').value = sk.name;
       document.getElementById('skDesc').value = sk.desc;
       document.getElementById('skRules').value = sk.rules_markdown;
     }
+    function newCustomSkill() {
+      const id = 'custom_' + Math.random().toString(36).slice(2, 7);
+      document.getElementById('skId').value = id;
+      document.getElementById('skName').value = '✨ 我的自定义流派模板';
+      document.getElementById('skDesc').value = '';
+      document.getElementById('skRules').value = '【自定义流派铁律】\n1. 开篇钩子：\n2. 爽点循环：\n3. 专属雷区：\n4. 断章刀法：';
+      showToast('已生成空白模板，填好后点「保存当前规则模板」即可');
+    }
     async function saveSkillPreset() {
-      const id = document.getElementById('skSelect').value;
+      const id = (document.getElementById('skId').value || document.getElementById('skSelect').value || '').trim();
+      if (!id) { showToast('Skill ID 不能为空'); return; }
       await api('/api/skills', {
         method: 'PUT',
         body: JSON.stringify({
           id,
-          name: document.getElementById('skName').value.trim(),
+          name: document.getElementById('skName').value.trim() || id,
           desc: document.getElementById('skDesc').value.trim(),
           rules_markdown: document.getElementById('skRules').value.trim(),
         }),
       });
-      showToast('Skill 规则模板已保存');
+      showToast('✅ Skill 规则模板已保存（老书可在「📖 设定/封面」换绑）');
+      await openSkillsModal();
+      document.getElementById('skSelect').value = id;
+      renderSelectedSkill();
+    }
+    async function deleteCurrentSkill() {
+      const id = document.getElementById('skSelect').value;
+      if (!id || !confirm(`确定删除 Skill 模板「${id}」吗？`)) return;
+      await api(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      showToast('已删除模板');
+      await openSkillsModal();
+    }
+    async function saveGlobalRules() {
+      await api('/api/skills/global-rules', {
+        method: 'PUT',
+        body: JSON.stringify({ global_writing_rules: document.getElementById('skGlobalRules').value.trim() }),
+      });
+      showToast('✅ 全站通用文风底规已保存，对全部书稿下一章即时生效！');
+    }
+    async function upgradeOfficialSkills() {
+      const res = await api('/api/skills/upgrade-defaults', { method: 'POST' });
+      showToast(`✅ 已升级全部官方番茄 Skill 2.0（当前共 ${res.count} 套）`);
       await openSkillsModal();
     }
 

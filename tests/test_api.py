@@ -906,6 +906,57 @@ def test_custom_cover_upload_auto_fit_and_validation(client: TestClient):
     assert bad.status_code == 400
 
 
+def test_skill_2_0_global_rules_and_existing_book_rebind(client: TestClient, monkeypatch):
+    from app import meme_bridge
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_skill2"})
+    writer_h = {"Authorization": "Bearer fnw_skill2"}
+
+    # 1. Verify all 10 built-in 2026 Fanqie 2.0 Skills + global house rules are present
+    sk_res = client.get("/api/skills", headers=admin_h).json()
+    assert len(sk_res["items"]) >= 10
+    assert any(s["id"] == "fanqie_infinite_folklore" for s in sk_res["items"])
+    assert any(s["id"] == "fanqie_short_drama_revenge" for s in sk_res["items"])
+    assert "全站番茄爆款通用底规" in sk_res["global_writing_rules"]
+
+    # 2. Customize global house rules -> immediately layered onto existing books!
+    client.put(
+        "/api/skills/global-rules",
+        headers=admin_h,
+        json={"global_writing_rules": "【自定义全站铁律】每章必须有至少两段真实动作细节。"},
+    )
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "老书升级测试",
+            "skill_preset_id": "fanqie_brainhole",
+            "chapters": [{"chapter_no": 1, "title": "旧书新章"}],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+    ch_id = bk["chapters"][0]["id"]
+
+    # Rebind existing book to new 2026 Skill preset `fanqie_infinite_folklore`
+    patch = client.patch(f"/api/books/{bid}", headers=admin_h, json={"skill_preset_id": "fanqie_infinite_folklore"})
+    assert patch.status_code == 200 and patch.json()["item"]["skill_preset_id"] == "fanqie_infinite_folklore"
+
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
+    pack = client.get(f"/api/agent/writing-pack/{ch_id}", headers=writer_h).json()
+    assert "自定义全站铁律" in pack["skill_rules"]
+    assert "中式民俗悬疑" in pack["skill_rules"]
+    assert "自定义全站铁律" in pack["system_prompt"]
+
+    # 3. Create + delete custom skill, and test one-click official upgrade endpoint
+    client.put("/api/skills", headers=admin_h, json={"id": "custom_temp_1", "name": "临时流派", "desc": "x", "rules_markdown": "r"})
+    assert client.delete("/api/skills/custom_temp_1", headers=admin_h).status_code == 200
+    up = client.post("/api/skills/upgrade-defaults", headers=admin_h)
+    assert up.status_code == 200 and up.json()["count"] >= 10
+
+
+
 
 
 

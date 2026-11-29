@@ -348,6 +348,31 @@ def upsert_skill_preset(data: Dict[str, Any], db_path: Optional[str] = None) -> 
         return dict(row)
 
 
+def delete_skill_preset(preset_id: str, db_path: Optional[str] = None) -> bool:
+    with get_conn(db_path) as conn:
+        return conn.execute("DELETE FROM skill_presets WHERE id = ?", (preset_id,)).rowcount > 0
+
+
+def upgrade_default_skill_presets(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Refresh/insert all built-in official Fanqie 2.0 skill presets while keeping custom user skills intact."""
+    ts = now_iso()
+    with get_conn(db_path) as conn:
+        for preset in DEFAULT_SKILL_PRESETS:
+            conn.execute(
+                """
+                INSERT INTO skill_presets (id, name, desc, rules_markdown, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    desc = excluded.desc,
+                    rules_markdown = excluded.rules_markdown,
+                    updated_at = excluded.updated_at
+                """,
+                (preset["id"], preset["name"], preset["desc"], preset["rules_markdown"], ts),
+            )
+    return list_skill_presets(db_path=db_path)
+
+
 # ---------- Books CRUD ----------
 
 

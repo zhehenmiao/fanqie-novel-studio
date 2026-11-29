@@ -23,6 +23,7 @@ from app.config import (
     BOOK_MODES,
     CHAPTER_SCENES,
     COVER_STYLES,
+    DEFAULT_GLOBAL_WRITING_RULES,
     MEME_INTENSITY_LEVELS,
     NOVEL_GENRES,
     now_iso,
@@ -41,6 +42,7 @@ from app.db import (
     delete_character,
     delete_faction,
     delete_foreshadow,
+    delete_skill_preset,
     delete_timeline_event,
     delete_volume,
     get_all_app_settings,
@@ -71,6 +73,7 @@ from app.db import (
     update_foreshadow,
     update_timeline_event,
     update_volume,
+    upgrade_default_skill_presets,
     upsert_chapter,
     upsert_character,
     upsert_faction,
@@ -355,11 +358,31 @@ class SettingsUpdateReq(BaseModel):
     agent_permissions: Optional[Dict[str, bool]] = None
 
 
+class GlobalRulesReq(BaseModel):
+    global_writing_rules: str = ""
+
+
 class SkillUpsertReq(BaseModel):
     id: str = Field(..., min_length=1, max_length=40)
     name: str = Field(..., min_length=1, max_length=60)
     desc: str = ""
     rules_markdown: str = ""
+
+
+def _get_global_writing_rules() -> str:
+    saved = get_all_app_settings()
+    if "global_writing_rules" in saved:
+        return str(saved["global_writing_rules"] or "").strip()
+    return DEFAULT_GLOBAL_WRITING_RULES.strip()
+
+
+def _compose_skill_rules(skill_preset_id: str) -> str:
+    """Layer global house style rules + the book's specific Skill preset so upgrades immediately apply to existing books."""
+    global_rules = _get_global_writing_rules()
+    preset = get_skill_preset(skill_preset_id)
+    specific = str(preset["rules_markdown"] or "").strip() if preset else ""
+    parts = [p for p in (global_rules, specific) if p]
+    return "\n\n".join(parts)
 
 
 class BookWizardReq(BaseModel):
@@ -749,13 +772,34 @@ def test_meme_kb():
 
 @app.get("/api/skills", dependencies=[Depends(verify_read_auth)])
 def get_skills():
-    return {"items": list_skill_presets()}
+    return {"items": list_skill_presets(), "global_writing_rules": _get_global_writing_rules()}
+
+
+@app.put("/api/skills/global-rules", dependencies=[Depends(verify_admin_auth)])
+def save_global_rules(req: GlobalRulesReq):
+    set_app_settings({"global_writing_rules": req.global_writing_rules.strip()})
+    return {"ok": True, "global_writing_rules": _get_global_writing_rules()}
+
+
+@app.post("/api/skills/upgrade-defaults", dependencies=[Depends(verify_admin_auth)])
+def upgrade_official_skills():
+    """Upgrade/refresh all built-in official Fanqie 2.0 Skill presets while keeping custom user skills intact."""
+    items = upgrade_default_skill_presets()
+    add_task_log("upgrade_skills", "success", f"已一键升级全部官方番茄 Skill 2.0 模板（当前共 {len(items)} 套）")
+    return {"ok": True, "count": len(items), "items": items}
 
 
 @app.put("/api/skills", dependencies=[Depends(require_writer_perm("writer.skills_write"))])
 def save_skill(req: SkillUpsertReq):
     item = upsert_skill_preset(req.model_dump())
     return {"ok": True, "item": item}
+
+
+@app.delete("/api/skills/{preset_id}", dependencies=[Depends(verify_admin_auth)])
+def remove_skill(preset_id: str):
+    if not delete_skill_preset(preset_id):
+        raise HTTPException(status_code=404, detail="未找到该 Skill 模板")
+    return {"ok": True}
 
 
 @app.post("/api/skills/deconstruct", dependencies=[Depends(require_writer_perm("writer.ai_tools"))])
@@ -813,8 +857,7 @@ def init_book_wizard(req: BookWizardReq, bg: BackgroundTasks):
     """Async AI book launch wizard: creates book + Bible + characters + foreshadows + initial outlines + cover."""
 
     def _job() -> Dict[str, Any]:
-        preset = get_skill_preset(req.skill_preset_id)
-        skill_rules = preset["rules_markdown"] if preset else ""
+        skill_rules = _compose_skill_rules(req.skill_preset_id)
         bp = generate_book_blueprint(
             premise=req.premise,
             mode=req.mode,
@@ -1061,8 +1104,7 @@ def expand_outlines(book_id: int, req: OutlineExpandReq, bg: BackgroundTasks):
         raise HTTPException(status_code=404, detail="未找到该书")
 
     def _job() -> Dict[str, Any]:
-        preset = get_skill_preset(book["skill_preset_id"])
-        skill_rules = preset["rules_markdown"] if preset else ""
+        skill_rules = _compose_skill_rules(book["skill_preset_id"])
         items = generate_next_outlines(
             book=book,
             chapters=list_chapters(book_id),
@@ -1189,8 +1231,7 @@ def write_chapter_job(chapter_id: int, req: ChapterWriteReq, bg: BackgroundTasks
         raise HTTPException(status_code=404, detail="未找到所属书籍")
 
     def _job() -> Dict[str, Any]:
-        preset = get_skill_preset(book["skill_preset_id"])
-        skill_rules = preset["rules_markdown"] if preset else ""
+        skill_rules = _compose_skill_rules(book["skill_preset_id"])
         chapters = list_chapters(book["id"])
         characters = list_characters(book["id"])
         foreshadows = list_foreshadows(book["id"])
@@ -1280,8 +1321,7 @@ def revise_chapter_job(chapter_id: int, req: ChapterReviseReq, bg: BackgroundTas
     labels = {"polish": "去 AI 味精修", "expand": "细节扩写", "hook": "强化章尾钩子"}
 
     def _job() -> Dict[str, Any]:
-        preset = get_skill_preset(book.get("skill_preset_id", ""))
-        skill_rules = preset["rules_markdown"] if preset else ""
+        skill_rules = _compose_skill_rules(book.get("skill_preset_id", ""))
         new_content = revise_chapter_content(
             book=book,
             chapter=ch,
@@ -1366,8 +1406,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
     book = get_book(ch["book_id"])
     if not book:
         raise HTTPException(status_code=404, detail="未找到所属书籍")
-    preset = get_skill_preset(book["skill_preset_id"])
-    skill_rules = preset["rules_markdown"] if preset else ""
+    skill_rules = _compose_skill_rules(book["skill_preset_id"])
     chapters = list_chapters(book["id"])
     characters = list_characters(book["id"])
     foreshadows = list_foreshadows(book["id"])
