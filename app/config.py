@@ -422,4 +422,44 @@ AGENT_PERMISSION_CATALOG: List[Dict[str, object]] = [
         "label": "回写章节已上传番茄状态",
         "endpoints": "POST /api/chapters/{id}/mark-published",
     },
+    {
+        "id": "publisher.metrics_write",
+        "role": "publisher",
+        "default": True,
+        "label": "回传番茄实盘留存数据、包装实验记录与发布失败告警",
+        "endpoints": "POST /api/publisher/books/{id}/metrics|packaging · POST /api/chapters/{id}/publish-failed",
+    },
 ]
+
+# DeepSeek built-in background librarian & editor toggles (all enabled by default; graceful fallback when LLM key unset)
+DEEPSEEK_DAEMON_DEFAULTS: Dict[str, bool] = {
+    "deepseek_auto_memory": True,
+    "deepseek_auto_compress": True,
+    "deepseek_implicit_recall": True,
+    "deepseek_semantic_audit": True,
+    "deepseek_retention_advisor": True,
+}
+
+# Stopwords excluded from L3 keyword recall on aliases so generic titles don't trigger recall storms
+RECALL_ALIAS_STOPWORDS = {
+    "老板", "师父", "师傅", "大人", "长老", "先生", "姑娘", "少爷", "小姐", "夫人",
+    "系统", "秘书", "经理", "主任", "队长", "老头", "老人", "大叔", "阿姨", "兄弟",
+    "前辈", "晚辈", "掌门", "宗主", "陛下", "殿下", "将军", "大人", "大师", "医生",
+    "警察", "老师", "校长", "同学", "朋友", "对手", "反派", "主角", "路人",
+}
+
+# Generic extra/background names filtered out from DeepSeek automatic character creation
+GENERIC_EXTRA_CHAR_NAMES = {
+    "路人", "路人甲", "路人乙", "保安", "服务员", "黑衣人", "众人", "围观群众", "吃瓜群众",
+    "打手", "小弟", "侍卫", "丫鬟", "店小二", "掌柜", "老板", "医生", "护士", "司机",
+    "警察", "记者", "主持人", "系统", "旁白", "神秘人", "蒙面人", "外卖员", "前台",
+}
+
+# Cross-chapter chapter-ending hook clichés for gentle repetition warning (Phase 3.1)
+CROSS_CHAPTER_HOOK_PATTERNS: List[Dict[str, object]] = [
+    {"id": "phone_alarm", "label": "手机/警报突响断章", "keywords": ["手机震动", "手机响", "电话响", "铃声响", "来电显示", "警报炸响", "警报嘶鸣", "警报响", "短信弹出", "消息弹出"]},
+    {"id": "door_burst", "label": "推门/踹门闯入断章", "keywords": ["大门推开", "房门推开", "门被推开", "门被踹开", "大门轰然", "推门而入", "破门而入"]},
+    {"id": "cold_threat", "label": "冷笑/眼神放狠话断章", "keywords": ["嘴角勾起", "眼中闪过一抹", "幽幽开口", "声音冰冷", "等着瞧", "游戏才刚刚开始", "好戏才刚刚开始"]},
+    {"id": "system_ding", "label": "系统叮声弹窗断章", "keywords": ["【叮", "叮！", "系统提示", "面板弹出", "任务触发"]},
+]
+

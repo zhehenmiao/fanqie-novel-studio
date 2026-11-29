@@ -10,7 +10,7 @@
 
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from openai import OpenAI
 
 from app.config import (
@@ -18,9 +18,11 @@ from app.config import (
     BANNED_OVERUSED_NAMES,
     BOOK_MODES,
     CHAPTER_SCENES,
+    CROSS_CHAPTER_HOOK_PATTERNS,
     CROSS_CHAPTER_TICS,
     FANQIE_SENSITIVE_PATTERNS,
     MEME_INTENSITY_MAP,
+    RECALL_ALIAS_STOPWORDS,
     settings,
 )
 from app.db import (
@@ -28,10 +30,14 @@ from app.db import (
     create_foreshadow,
     create_timeline_event,
     get_all_app_settings,
+    is_inactive_char_status,
+    list_characters,
     list_foreshadows,
     touch_foreshadow,
+    update_character,
     update_foreshadow,
     upsert_character,
+    upsert_character_with_diff,
     upsert_faction,
 )
 
@@ -210,6 +216,14 @@ def analyze_pacing_and_foreshadows(
                 f"【压抑过久警告】最近连续 3 章（{chs_str}）持续受压/危机，读者憋屈感过重！本章务必释放爽点反击（先抑后扬）！"
             )
 
+    if len(written_prev) >= 4:
+        last4 = written_prev[-4:]
+        if all(x["emotion_score"] >= 4 for x in last4):
+            chs_str = "、".join(f"第{x['chapter_no']}章" for x in last4)
+            pacing_alerts.append(
+                f"【高潮过密防疲劳】最近连续 4 章（{chs_str}）均为核爆级高潮（情绪值 ≥ +4），易导致读者审美疲劳！建议本章适当穿插 1 章日常反差/蓄力铺垫。"
+            )
+
     overdue_foreshadows: List[Dict[str, Any]] = []
     for f in foreshadows:
         if f.get("status") != "open" or ref_for_foreshadow <= 0:
@@ -307,6 +321,7 @@ def evaluate_chapter_quality(
             "repeated_tics": [],
             "banned_names_found": [],
             "unverified_memes": [],
+            "hook_warnings": [],
             "issues": ["尚未生成正文"],
         }
 
@@ -431,6 +446,24 @@ def evaluate_chapter_quality(
         issues.append("章尾悬念/钩子感偏弱，可点「重写钩子」增强断章留存")
         score -= 8
 
+    # 10. Cross-chapter ending hook dedup (gentle advisory warning — never causes red/yellow failure!)
+    hook_warnings: List[str] = []
+    tail_150 = content[-150:]
+    prev_tails = [
+        str(rc.get("content") or "")[-150:]
+        for rc in (recent_chapters or [])
+        if rc.get("content") and int(rc.get("chapter_no") or 0) != cur_ch_no
+    ][-4:]
+    if prev_tails:
+        for pat in CROSS_CHAPTER_HOOK_PATTERNS:
+            kws = pat.get("keywords") or []
+            if any(k in tail_150 for k in kws):
+                prev_hits = sum(1 for pt in prev_tails if any(k in pt for k in kws))
+                if prev_hits >= 2:
+                    hook_warnings.append(
+                        f"近 {prev_hits + 1} 章章尾均出现「{pat['label']}」，建议下章改用反转台词、悬念物件或人物微表情断章以保持新鲜感"
+                    )
+
     score = max(0, score)
     level = "red" if sens else ("green" if score >= 85 and not issues else "yellow")
     return {
@@ -446,11 +479,405 @@ def evaluate_chapter_quality(
         "repeated_tics": repeated_tics[:8],
         "banned_names_found": banned_names_found[:6],
         "unverified_memes": unverified_memes[:6],
+        "hook_warnings": hook_warnings[:4],
         "issues": issues,
     }
 
 
 # ---------- Anti-Amnesia Memory Assembler (~4000 Tokens) ----------
+
+
+def _valid_recall_terms(char: Dict[str, Any]) -> List[str]:
+    """Return safe >=2-char name/alias terms excluding generic title stopwords."""
+    terms: List[str] = []
+    nm = str(char.get("name") or "").strip()
+    if len(nm) >= 2:
+        terms.append(nm)
+    for a in (char.get("aliases") or []):
+        s = str(a or "").strip()
+        if len(s) >= 2 and s not in RECALL_ALIAS_STOPWORDS and s not in terms:
+            terms.append(s)
+    return terms
+
+
+def _format_character_card(c: Dict[str, Any], recall_tag: str = "") -> str:
+    tag_prefix = f"{recall_tag} " if recall_tag else ""
+    bits = [f"{tag_prefix}{c['name']}（{c.get('role', '配角')}｜层级:{c.get('tier', 'supporting')}｜状态:{c.get('status', '活跃')}）"]
+    if c.get("aliases"):
+        bits.append("别名:" + "/".join(str(a) for a in c["aliases"][:4]))
+    if c.get("realm_or_level"):
+        bits.append(f"境界/身份:{c['realm_or_level']}")
+    if c.get("location"):
+        bits.append(f"位置:{c['location']}")
+    if c.get("personality"):
+        bits.append(f"性格:{str(c['personality'])[:80]}")
+    if c.get("items_or_abilities"):
+        bits.append(f"能力/道具:{str(c['items_or_abilities'])[:120]}")
+    if c.get("relationships"):
+        bits.append(f"关系:{str(c['relationships'])[:100]}")
+    ms = c.get("milestones") or []
+    if ms:
+        bits.append("关键恩怨/历程:" + "；".join(str(m)[:50] for m in ms[-4:]))
+    return "- " + "；".join(bits)
+
+
+def build_memory_context_v3(
+    book: Dict[str, Any],
+    chapters: List[Dict[str, Any]],
+    characters: List[Dict[str, Any]],
+    foreshadows: List[Dict[str, Any]],
+    target_chapter_no: int,
+    timeline_events: Optional[List[Dict[str, Any]]] = None,
+    factions: Optional[List[Dict[str, Any]]] = None,
+    volumes: Optional[List[Dict[str, Any]]] = None,
+    target_volume_no: int = 0,
+    memory_summaries: Optional[List[Dict[str, Any]]] = None,
+    target_chapter: Optional[Dict[str, Any]] = None,
+    implicit_recall_fn: Optional[Callable[[str, List[Dict[str, Any]], List[Dict[str, Any]]], Dict[str, List[int]]]] = None,
+    max_total_chars: int = 7500,
+) -> Tuple[str, Dict[str, Any]]:
+    """V3 4-Layer Constant-Size Funnel Memory (L0~L3, hard-capped <= 7,500 chars) + 15-ch soft auto-fold + deterministic & implicit recall."""
+    prev_chapters = [
+        c for c in sorted(chapters, key=lambda x: int(x.get("chapter_no") or 0))
+        if int(c.get("chapter_no") or 0) < target_chapter_no and (c.get("summary") or c.get("content"))
+    ]
+    last_ch = prev_chapters[-1] if prev_chapters else None
+    prev_tail = str(last_ch.get("content") or "")[-680:].strip() if (last_ch and last_ch.get("content")) else ""
+    outline_text = str((target_chapter or {}).get("outline") or "")
+    hook_text = str((target_chapter or {}).get("hook_plan") or "")
+    probe_text = f"{outline_text}\n{hook_text}\n{prev_tail}"
+
+    # ---------- L0: Constitution, Style Anchor & Protagonist Hard Ledger (Never Trimmed) ----------
+    l0_parts: List[str] = [
+        f"【书名】《{book.get('title', '')}》｜题材：{book.get('genre', '')}｜模式：{book.get('mode', 'serial')}",
+    ]
+    bible_text = str(book.get("story_bible") or "").strip()
+    if bible_text:
+        l0_parts.append(f"【L0·核心设定圣经（绝对不可违背的铁律）】\n{bible_text[:1200]}")
+    anchor_text = str(book.get("style_anchor") or "").strip()
+    if anchor_text:
+        l0_parts.append(f"【L0·本书原生文风锚点（严守主角口癖/节奏/对话密度）】\n{anchor_text[:550]}")
+
+    # Protagonist & core structured hard state ledger
+    ledger_lines: List[str] = []
+    for c in characters:
+        st = c.get("stats_json") or {}
+        if st and (c.get("tier") == "core" or str(c.get("role") or "") in ("主角", "男主", "女主")):
+            st_str = json.dumps(st, ensure_ascii=False)
+            ledger_lines.append(f"- {c['name']}：{st_str[:420]}")
+    if ledger_lines:
+        l0_parts.append("【L0·核心硬状态账本（数值/持有道具/书内时间/未兑现约定，严禁吃书）】\n" + "\n".join(ledger_lines[:3]))
+
+    # ---------- L1: Hot Working Window (Active Volume + Recent 5 Detailed Summaries + Prev 680 Tail) ----------
+    l1_vol_block = ""
+    active_vol_no = target_volume_no
+    if volumes:
+        active_vol = None
+        if target_volume_no:
+            active_vol = next((v for v in volumes if int(v.get("volume_no") or 0) == target_volume_no), None)
+        if not active_vol:
+            active_vol = next((v for v in volumes if v.get("status") == "active"), volumes[0])
+        active_vol_no = int(active_vol.get("volume_no") or 1)
+        vol_written_cnt = sum(1 for c in prev_chapters if int(c.get("volume_no") or 1) == active_vol_no)
+        v_bits = [f"第{active_vol_no}卷《{active_vol.get('title', '')}》（本卷已写 {vol_written_cnt} 章｜目标 {active_vol.get('target_words', 100000)} 字）"]
+        if active_vol.get("main_map"):
+            v_bits.append(f"主要地图：{active_vol['main_map']}")
+        if active_vol.get("main_boss"):
+            v_bits.append(f"核心对手/Boss：{active_vol['main_boss']}")
+        if active_vol.get("goal"):
+            v_bits.append(f"本卷目标：{active_vol['goal']}")
+        if active_vol.get("climax"):
+            v_bits.append(f"卷末高潮：{active_vol['climax']}")
+        l1_vol_block = "【L1·当前卷纲与主线规划】\n- " + "；".join(v_bits)
+        other_vols = [f"第{v.get('volume_no')}卷《{v.get('title')}》" for v in volumes if v.get("id") != active_vol.get("id")][:3]
+        if other_vols:
+            l1_vol_block += "\n- 后续卷规划：" + " → ".join(other_vols)
+
+    # ---------- L2: Pyramid Compressed History (Completed Volumes + 10-Chapter Arcs) ----------
+    summaries = list(memory_summaries or [])
+    vol_sums = [
+        s for s in summaries
+        if s.get("scope") == "volume" and int(s.get("end_chapter") or 0) < target_chapter_no
+    ]
+    arc_sums = [
+        s for s in summaries
+        if s.get("scope") == "arc" and int(s.get("end_chapter") or 0) < target_chapter_no
+    ]
+    vol_covered_ranges = [(int(s["start_chapter"]), int(s["end_chapter"])) for s in vol_sums]
+    # Keep arcs not already superseded by a volume summary (or all recent arcs in active volume)
+    filtered_arcs = [
+        a for a in arc_sums
+        if not any(vs <= int(a["start_chapter"]) and ve >= int(a["end_chapter"]) for vs, ve in vol_covered_ranges)
+    ]
+
+    l2_lines: List[str] = []
+    for vs in vol_sums[-4:]:
+        l2_lines.append(f"- [第{vs.get('volume_no', 1)}卷终遗产｜第{vs['start_chapter']}~{vs['end_chapter']}章] {str(vs.get('summary') or '')[:320]}")
+    for ac in filtered_arcs[-5:]:
+        l2_lines.append(f"- [Arc单元｜第{ac['start_chapter']}~{ac['end_chapter']}章] {str(ac.get('summary') or '')[:240]}")
+    l2_block = ("【L2·金字塔压缩历史（前卷遗产与阶段单元）】\n" + "\n".join(l2_lines)) if l2_lines else ""
+
+    # Recent chapter summaries: 5 detailed when pyramid exists or >15 chapters, up to 8 for brand-new books
+    recent_window = 5 if (l2_lines or len(prev_chapters) > 15) else 8
+    recent_sums = prev_chapters[-recent_window:]
+    l1_recent_lines = [
+        f"- 第{c['chapter_no']}章《{c['title']}》：{str(c.get('summary') or c.get('outline', ''))[:130]}"
+        for c in recent_sums
+    ]
+    l1_recent_block = ("【L1·最近章节剧情衔接】\n" + "\n".join(l1_recent_lines)) if l1_recent_lines else ""
+    l1_tail_block = (
+        f"【L1·上一章（第{last_ch['chapter_no']}章）结尾原文（本章开头必须自然无缝衔接！）】\n{prev_tail}"
+        if (last_ch and prev_tail)
+        else ""
+    )
+
+    # ---------- L3: Entity Routing (Core + Active Supporting + 15-ch Soft Auto-Fold + Explicit & Implicit Recall) ----------
+    core_chars: List[Dict[str, Any]] = []
+    active_supporting: List[Dict[str, Any]] = []
+    recall_pool: List[Dict[str, Any]] = []
+    soft_folded_ids: Set[int] = set()
+
+    for c in characters:
+        tier = str(c.get("tier") or "supporting").lower()
+        inactive_st = is_inactive_char_status(str(c.get("status") or ""))
+        last_seen = int(c.get("last_seen_chapter") or 0)
+        if tier == "core":
+            core_chars.append(c)
+        elif tier == "archived" or inactive_st:
+            recall_pool.append(c)
+        else:
+            # Supporting active character: soft auto-fold if unseen > 15 chapters
+            if last_seen > 0 and (target_chapter_no - last_seen) > 15:
+                soft_folded_ids.add(int(c["id"]))
+                recall_pool.append(c)
+            else:
+                active_supporting.append(c)
+
+    # Cap always-on active supporting to 6 most recently seen; overflow enters recall pool
+    active_supporting.sort(key=lambda x: (-int(x.get("last_seen_chapter") or 0), int(x.get("id") or 0)))
+    if len(active_supporting) > 6:
+        for ov in active_supporting[6:]:
+            soft_folded_ids.add(int(ov["id"]))
+            recall_pool.append(ov)
+        active_supporting = active_supporting[:6]
+
+    # Stage 1: Deterministic explicit keyword recall (with stopword filter)
+    scored_recalls: List[Tuple[int, int, str, Dict[str, Any]]] = []
+    unhit_pool: List[Dict[str, Any]] = []
+    for c in recall_pool:
+        terms = _valid_recall_terms(c)
+        sc = 0
+        if any(t in outline_text for t in terms):
+            sc += 3
+        if any(t in hook_text for t in terms):
+            sc += 2
+        if any(t in prev_tail for t in terms):
+            sc += 1
+        if sc > 0:
+            scored_recalls.append((sc, int(c.get("last_seen_chapter") or 0), "explicit", c))
+        else:
+            unhit_pool.append(c)
+
+    # Resolved foreshadows that might be implicitly or explicitly referenced
+    open_fs = [f for f in foreshadows if f.get("status") == "open"][:12]
+    resolved_fs = [f for f in foreshadows if f.get("status") == "resolved"]
+    recalled_resolved_fs: List[Dict[str, Any]] = []
+    unhit_resolved_fs: List[Dict[str, Any]] = []
+    for f in resolved_fs:
+        ft = str(f.get("title") or "").strip()
+        if len(ft) >= 2 and ft in probe_text:
+            recalled_resolved_fs.append(f)
+        else:
+            unhit_resolved_fs.append(f)
+
+    # Stage 2: Optional DeepSeek implicit semantic recall (only when unhit folded/archived entities exist!)
+    implicit_recalled_names: List[str] = []
+    if implicit_recall_fn and (unhit_pool or unhit_resolved_fs) and (outline_text.strip() or hook_text.strip()):
+        try:
+            imp = implicit_recall_fn(f"{outline_text}\n{hook_text}".strip(), unhit_pool[:35], unhit_resolved_fs[:20]) or {}
+            imp_char_ids = {int(x) for x in (imp.get("char_ids") or []) if str(x).isdigit()}
+            imp_fs_ids = {int(x) for x in (imp.get("foreshadow_ids") or []) if str(x).isdigit()}
+            still_unhit: List[Dict[str, Any]] = []
+            for c in unhit_pool:
+                if int(c["id"]) in imp_char_ids:
+                    scored_recalls.append((1, int(c.get("last_seen_chapter") or 0), "implicit", c))
+                    implicit_recalled_names.append(c["name"])
+                else:
+                    still_unhit.append(c)
+            unhit_pool = still_unhit
+            for f in unhit_resolved_fs:
+                if int(f["id"]) in imp_fs_ids and f not in recalled_resolved_fs:
+                    recalled_resolved_fs.append(f)
+        except Exception:
+            pass
+
+    # Cap recalled archived/folded characters to max 6 (ranked by match strength)
+    scored_recalls.sort(key=lambda x: (-x[0], -x[1], int(x[3].get("id") or 0)))
+    selected_recalls = scored_recalls[:6]
+    overflow_recalls = [x[3] for x in scored_recalls[6:]]
+    folded_remaining = overflow_recalls + unhit_pool
+
+    char_lines: List[str] = []
+    for c in core_chars:
+        char_lines.append(_format_character_card(c))
+    for c in active_supporting:
+        char_lines.append(_format_character_card(c))
+    recalled_names: List[str] = []
+    for _sc, _ls, mode_tag, c in selected_recalls:
+        recalled_names.append(c["name"])
+        src_hint = "隐式语义召回" if mode_tag == "implicit" else "历史召回"
+        tag = f"[{src_hint}·上次出场第{c.get('last_seen_chapter') or '?'}章·状态:{c.get('status', '归档')}]"
+        char_lines.append(_format_character_card(c, recall_tag=tag))
+    l3_chars_block = ("【L3·核心与本章关联人物卡（严守姓名/境界/恩怨一致）】\n" + "\n".join(char_lines)) if char_lines else ""
+
+    folded_entries = [
+        f"{c['name']}({c.get('status', '归档')}·第{c.get('last_seen_chapter') or '?'}章)"
+        for c in folded_remaining
+    ]
+    l3_folded_block = (
+        "【L3·已归档/退场名录（防重复起名或把死人写活）】" + "、".join(folded_entries[:40])
+        if folded_entries
+        else ""
+    )
+
+    # Factions (active + any dormant/dissolved hit in probe_text)
+    l3_factions_block = ""
+    if factions:
+        fac_lines = []
+        for fac in factions:
+            fst = str(fac.get("status") or "active").lower()
+            hit = len(str(fac.get("name") or "")) >= 2 and str(fac["name"]) in probe_text
+            if fst == "active" or hit:
+                fb = [f"{fac['name']}（{fac.get('kind', '组织')}｜关系:{fac.get('relation', '中立')}｜状态:{fst}）"]
+                if fac.get("leaders"):
+                    fb.append(f"高层:{fac['leaders']}")
+                if fac.get("territory"):
+                    fb.append(f"地盘:{fac['territory']}")
+                if fac.get("resources"):
+                    fb.append(f"资源:{fac['resources']}")
+                if fac.get("notes"):
+                    fb.append(f"备注:{str(fac['notes'])[:80]}")
+                fac_lines.append("- " + "；".join(fb))
+        if fac_lines:
+            l3_factions_block = "【L3·世界势力与地图账本】\n" + "\n".join(fac_lines[:8])
+
+    # Foreshadows (open + recalled resolved)
+    l3_fs_lines = [
+        f"- [第{f.get('planted_chapter', 1)}章埋下｜{f.get('priority', 'normal')}] {f['title']}：{str(f.get('details', ''))[:100]}"
+        for f in open_fs
+    ]
+    for rf in recalled_resolved_fs[:3]:
+        l3_fs_lines.append(
+            f"- [已回收历史伏笔·第{rf.get('resolved_chapter') or '?'}章回收] {rf['title']}：{str(rf.get('details', ''))[:80]}"
+        )
+    l3_fs_block = ("【L3·伏笔账本（推进/回收或防回溯穿帮）】\n" + "\n".join(l3_fs_lines)) if l3_fs_lines else ""
+
+    # Dual timeline (unrevealed + any revealed hit in probe_text)
+    l3_tl_block = ""
+    if timeline_events:
+        unrevealed = [e for e in timeline_events if not e.get("revealed")][-8:]
+        revealed_hit = [
+            e for e in timeline_events
+            if e.get("revealed") and len(str(e.get("author_truth") or "")) >= 4 and str(e["author_truth"])[:8] in probe_text
+        ][:2]
+        t_lines = [
+            f"- [第{e.get('chapter_no', 1)}章｜{e.get('in_world_time') or '时间线'}] "
+            f"读者已知：{str(e.get('reader_known') or '未知')[:60]} ｜ "
+            f"幕后真相（严禁提前剧透）：{str(e.get('author_truth') or '')[:90]}"
+            for e in unrevealed
+        ]
+        for re_ev in revealed_hit:
+            t_lines.append(f"- [已揭晓真相·第{re_ev.get('chapter_no', 1)}章] {str(re_ev.get('author_truth') or '')[:90]}")
+        if t_lines:
+            l3_tl_block = "【L3·双时间线信息差账本（控制悬念，严禁提前泄底）】\n" + "\n".join(t_lines)
+
+    pacing = analyze_pacing_and_foreshadows(chapters, foreshadows, target_chapter_no=target_chapter_no)
+    pacing_block = (
+        "【🚨 节奏与伏笔强制预警（本章必须优先响应！）】\n" + "\n".join(f"- {a}" for a in pacing["pacing_alerts"])
+        if pacing["pacing_alerts"]
+        else ""
+    )
+
+    # ---------- Strict Budget Trimmer (Hard Cap <= max_total_chars, default 7500) ----------
+    l0_text = "\n\n".join(l0_parts)
+    blocks: Dict[str, str] = {
+        "L0": l0_text,
+        "L1_vol": l1_vol_block,
+        "L2": l2_block,
+        "L3_factions": l3_factions_block,
+        "L3_chars": l3_chars_block,
+        "L3_folded": l3_folded_block,
+        "L3_fs": l3_fs_block,
+        "L3_tl": l3_tl_block,
+        "L1_recent": l1_recent_block,
+        "L1_tail": l1_tail_block,
+        "pacing": pacing_block,
+    }
+    order = ["L0", "L1_vol", "L2", "L3_factions", "L3_chars", "L3_folded", "L3_fs", "L3_tl", "L1_recent", "L1_tail", "pacing"]
+
+    def _assemble() -> str:
+        return "\n\n".join(blocks[k] for k in order if blocks.get(k))
+
+    trimmed_sections: List[str] = []
+    full_text = _assemble()
+    if len(full_text) > max_total_chars:
+        # Progressive safe trimming (never touches L1_tail or protagonist_stats!)
+        trim_plan = [
+            ("L2", 900),
+            ("L3_factions", 550),
+            ("L3_folded", 320),
+            ("L1_recent", 650),
+            ("L3_fs", 650),
+            ("L3_tl", 650),
+            ("L3_chars", 1600),
+            ("L2", 450),
+            ("L3_factions", 0),
+        ]
+        for key, cap in trim_plan:
+            if len(full_text) <= max_total_chars:
+                break
+            cur = blocks.get(key) or ""
+            if len(cur) > cap:
+                blocks[key] = (cur[:cap].rstrip() + "…") if cap > 0 else ""
+                if key not in trimmed_sections:
+                    trimmed_sections.append(key)
+                full_text = _assemble()
+
+        # Final safeguard if L0 bible itself was extraordinarily long
+        if len(full_text) > max_total_chars and len(blocks["L0"]) > 1400:
+            excess = len(full_text) - max_total_chars + 20
+            new_l0_len = max(900, len(blocks["L0"]) - excess)
+            blocks["L0"] = blocks["L0"][:new_l0_len].rstrip() + "…"
+            trimmed_sections.append("L0_bible")
+            full_text = _assemble()
+
+        # Absolute ceiling guarantee (preserve L1_tail at the end)
+        if len(full_text) > max_total_chars:
+            tail_keep = blocks.get("L1_tail") or ""
+            head_budget = max(200, max_total_chars - len(tail_keep) - 10)
+            head = "\n\n".join(blocks[k] for k in order if k != "L1_tail" and blocks.get(k))
+            full_text = (head[:head_budget].rstrip() + "…\n\n" + tail_keep).strip() if tail_keep else head[:max_total_chars]
+            if "hard_cap" not in trimmed_sections:
+                trimmed_sections.append("hard_cap")
+
+    memory_stats = {
+        "total_chars": len(full_text),
+        "max_chars": max_total_chars,
+        "layer_chars": {
+            "L0": len(blocks["L0"]),
+            "L1": len(blocks["L1_vol"]) + len(blocks["L1_recent"]) + len(blocks["L1_tail"]),
+            "L2": len(blocks["L2"]),
+            "L3": len(blocks["L3_factions"]) + len(blocks["L3_chars"]) + len(blocks["L3_folded"]) + len(blocks["L3_fs"]) + len(blocks["L3_tl"]),
+        },
+        "core_chars": [c["name"] for c in core_chars],
+        "active_supporting_chars": [c["name"] for c in active_supporting],
+        "recalled_chars": recalled_names,
+        "implicit_recalled_chars": implicit_recalled_names,
+        "soft_folded_count": len(soft_folded_ids),
+        "archived_folded_count": len(folded_remaining),
+        "trimmed_sections": trimmed_sections,
+    }
+    return full_text, memory_stats
 
 
 def build_memory_context(
@@ -463,106 +890,24 @@ def build_memory_context(
     factions: Optional[List[Dict[str, Any]]] = None,
     volumes: Optional[List[Dict[str, Any]]] = None,
     target_volume_no: int = 0,
+    memory_summaries: Optional[List[Dict[str, Any]]] = None,
+    target_chapter: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Assemble compact, structured long-range memory (Story Bible + volume arc + factions + characters + foreshadows + dual timeline + rolling summaries)."""
-    parts: List[str] = [
-        f"【书名】《{book.get('title', '')}》｜题材：{book.get('genre', '')}｜模式：{book.get('mode', 'serial')}",
-    ]
-    if book.get("story_bible"):
-        parts.append(f"【核心设定圣经（绝对不可违背的铁律）】\n{book['story_bible'][:1800]}")
-
-    if volumes:
-        active_vol = None
-        if target_volume_no:
-            active_vol = next((v for v in volumes if int(v.get("volume_no") or 0) == target_volume_no), None)
-        if not active_vol:
-            active_vol = next((v for v in volumes if v.get("status") == "active"), volumes[0])
-        v_bits = [f"第{active_vol.get('volume_no', 1)}卷《{active_vol.get('title', '')}》（目标 {active_vol.get('target_words', 100000)} 字）"]
-        if active_vol.get("main_map"):
-            v_bits.append(f"主要地图：{active_vol['main_map']}")
-        if active_vol.get("main_boss"):
-            v_bits.append(f"核心对手/Boss：{active_vol['main_boss']}")
-        if active_vol.get("goal"):
-            v_bits.append(f"本卷核心目标：{active_vol['goal']}")
-        if active_vol.get("climax"):
-            v_bits.append(f"卷末大高潮：{active_vol['climax']}")
-        vol_block = "- 当前卷：" + "；".join(v_bits)
-        other_vols = [f"第{v.get('volume_no')}卷《{v.get('title')}》" for v in volumes if v.get("id") != active_vol.get("id")][:4]
-        if other_vols:
-            vol_block += "\n- 后续卷规划：" + " → ".join(other_vols)
-        parts.append("【当前卷纲与主线规划（绝不跑偏）】\n" + vol_block)
-
-    if factions:
-        fac_lines = []
-        for fac in factions[:12]:
-            fb = [f"{fac['name']}（{fac.get('kind', '组织')}｜与主角关系:{fac.get('relation', '中立')}）"]
-            if fac.get("leaders"):
-                fb.append(f"高层:{fac['leaders']}")
-            if fac.get("territory"):
-                fb.append(f"地盘:{fac['territory']}")
-            if fac.get("resources"):
-                fb.append(f"核心资源:{fac['resources']}")
-            if fac.get("notes"):
-                fb.append(f"备注:{fac['notes']}")
-            fac_lines.append("- " + "；".join(fb))
-        parts.append("【世界势力与地图账本（严守地理与阵营设定）】\n" + "\n".join(fac_lines))
-
-    if characters:
-        c_lines = []
-        for c in characters[:15]:
-            bits = [f"{c['name']}（{c.get('role', '配角')}｜状态:{c.get('status', '活跃')}）"]
-            if c.get("realm_or_level"):
-                bits.append(f"境界/身份:{c['realm_or_level']}")
-            if c.get("location"):
-                bits.append(f"当前位置:{c['location']}")
-            if c.get("personality"):
-                bits.append(f"性格:{c['personality']}")
-            if c.get("items_or_abilities"):
-                bits.append(f"能力/道具:{c['items_or_abilities']}")
-            if c.get("relationships"):
-                bits.append(f"关系:{c['relationships']}")
-            c_lines.append("- " + "；".join(bits))
-        parts.append("【当前出场人物状态卡（严格保持姓名/境界/人设一致）】\n" + "\n".join(c_lines))
-
-    open_fs = [f for f in foreshadows if f.get("status") == "open"][:12]
-    if open_fs:
-        f_lines = [
-            f"- [第{f.get('planted_chapter', 1)}章埋下｜{f.get('priority', 'normal')}] {f['title']}：{f.get('details', '')}"
-            for f in open_fs
-        ]
-        parts.append("【未回收伏笔账本（合适时机推进或回收）】\n" + "\n".join(f_lines))
-
-    # Dual timeline: Author Truth (secret) vs Reader Known (surface) — prevents accidental premature spoilers!
-    if timeline_events:
-        unrevealed = [e for e in timeline_events if not e.get("revealed")][-10:]
-        if unrevealed:
-            t_lines = [
-                f"- [第{e.get('chapter_no', 1)}章｜{e.get('in_world_time') or '时间线'}] "
-                f"读者/主角已知：{e.get('reader_known') or '未知'} ｜ "
-                f"幕后真相（未揭晓前严禁提前剧透）：{e.get('author_truth', '')}"
-                for e in unrevealed
-            ]
-            parts.append("【双时间线信息差账本（控制悬念，严禁提前泄底）】\n" + "\n".join(t_lines))
-
-    prev_chapters = [c for c in chapters if int(c["chapter_no"]) < target_chapter_no and (c.get("summary") or c.get("content"))]
-    if prev_chapters:
-        recent_sums = prev_chapters[-14:]
-        s_lines = [
-            f"- 第{c['chapter_no']}章《{c['title']}》：{c.get('summary') or c.get('outline', '')[:90]}"
-            for c in recent_sums
-        ]
-        parts.append("【前文剧情大事记（防吃书时间线）】\n" + "\n".join(s_lines))
-
-        last_ch = prev_chapters[-1]
-        if last_ch.get("content"):
-            tail = last_ch["content"][-680:].strip()
-            parts.append(f"【上一章（第{last_ch['chapter_no']}章）结尾原文（本章开头必须自然无缝衔接！）】\n{tail}")
-
-    pacing = analyze_pacing_and_foreshadows(chapters, foreshadows, target_chapter_no=target_chapter_no)
-    if pacing["pacing_alerts"]:
-        parts.append("【🚨 节奏与伏笔强制预警（本章必须优先响应！）】\n" + "\n".join(f"- {a}" for a in pacing["pacing_alerts"]))
-
-    return "\n\n".join(parts)
+    """Backward-compatible wrapper returning compact V3 4-layer memory string."""
+    text, _ = build_memory_context_v3(
+        book=book,
+        chapters=chapters,
+        characters=characters,
+        foreshadows=foreshadows,
+        target_chapter_no=target_chapter_no,
+        timeline_events=timeline_events,
+        factions=factions,
+        volumes=volumes,
+        target_volume_no=target_volume_no,
+        memory_summaries=memory_summaries,
+        target_chapter=target_chapter,
+    )
+    return text
 
 
 # ---------- 1. Book Blueprint Wizard ----------
@@ -778,21 +1123,26 @@ def build_chapter_writing_prompts(
     factions: Optional[List[Dict[str, Any]]] = None,
     volumes: Optional[List[Dict[str, Any]]] = None,
     extra_instruction: str = "",
-) -> Dict[str, str]:
+    memory_summaries: Optional[List[Dict[str, Any]]] = None,
+    implicit_recall_fn: Optional[Callable[[str, List[Dict[str, Any]], List[Dict[str, Any]]], Dict[str, List[int]]]] = None,
+) -> Dict[str, Any]:
     """Build reusable system & user prompts used by BOTH built-in DeepSeek and external Server Writing Agents."""
     target_words = int(book.get("target_words_per_chapter") or 2300)
     intensity_id = str(book.get("meme_intensity") or "medium")
     intensity_guide = MEME_INTENSITY_MAP.get(intensity_id, MEME_INTENSITY_MAP["medium"])["guide"]
-    memory_ctx = build_memory_context(
-        book,
-        chapters,
-        characters,
-        foreshadows,
-        int(chapter["chapter_no"]),
+    memory_ctx, memory_stats = build_memory_context_v3(
+        book=book,
+        chapters=chapters,
+        characters=characters,
+        foreshadows=foreshadows,
+        target_chapter_no=int(chapter["chapter_no"]),
         timeline_events=timeline_events,
         factions=factions,
         volumes=volumes,
         target_volume_no=int(chapter.get("volume_no") or 1),
+        memory_summaries=memory_summaries,
+        target_chapter=chapter,
+        implicit_recall_fn=implicit_recall_fn,
     )
 
     meme_block = ""
@@ -843,7 +1193,7 @@ def build_chapter_writing_prompts(
         f"{meme_block}"
         + (f"\n\n【作者本轮特别指示】\n{extra_instruction.strip()}" if extra_instruction.strip() else "")
     )
-    return {"memory_context": memory_ctx, "system_prompt": sys_prompt, "user_prompt": user_prompt}
+    return {"memory_context": memory_ctx, "memory_stats": memory_stats, "system_prompt": sys_prompt, "user_prompt": user_prompt}
 
 
 def write_chapter_with_memory(
@@ -952,16 +1302,29 @@ def apply_state_diff_to_db(
     chapter_no: int,
     state_diff: Dict[str, Any],
     db_path: Optional[str] = None,
-) -> Dict[str, int]:
-    """Persist extracted character updates and foreshadow changes into SQLite."""
+    chapter_content: str = "",
+) -> Dict[str, Any]:
+    """Persist extracted character updates (incl. stats_patch/milestones/aliases) and foreshadow changes into SQLite."""
     chars_updated = 0
     fs_added = 0
     fs_resolved = 0
+    stats_diff: List[Dict[str, Any]] = []
 
     for cu in (state_diff.get("character_updates") or []):
         if isinstance(cu, dict) and str(cu.get("name") or "").strip():
-            upsert_character(book_id, cu, db_path=db_path)
+            ch_obj, diffs = upsert_character_with_diff(book_id, cu, chapter_no=chapter_no, db_path=db_path)
             chars_updated += 1
+            for d in diffs:
+                stats_diff.append({"character": ch_obj["name"], **d})
+
+    # Automatically refresh last_seen_chapter for any existing characters mentioned in prose
+    if chapter_content and chapter_no > 0:
+        for c in list_characters(book_id, db_path=db_path):
+            if int(c.get("last_seen_chapter") or 0) >= chapter_no:
+                continue
+            terms = _valid_recall_terms(c)
+            if terms and any(t in chapter_content for t in terms):
+                update_character(int(c["id"]), {"last_seen_chapter": chapter_no}, db_path=db_path)
 
     for nf in (state_diff.get("new_foreshadows") or []):
         if isinstance(nf, dict) and str(nf.get("title") or "").strip():
@@ -1052,6 +1415,7 @@ def apply_state_diff_to_db(
         "fs_resolved": fs_resolved,
         "timeline_added": timeline_added,
         "factions_updated": factions_updated,
+        "stats_diff": stats_diff,
     }
 
 

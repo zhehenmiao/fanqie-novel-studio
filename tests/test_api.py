@@ -1047,6 +1047,463 @@ def test_book_lifecycle_status_writing_paused_completed_dropped(client: TestClie
     assert nxt_ok["has_task"] is True and nxt_ok["book"]["id"] == bid
 
 
+def _make_clean_green_prose(seed: str = "周明", ending: str = "门外忽然传来急促的脚步声，谁来了？") -> str:
+    """Generate ~2240 Chinese chars passing all Fanqie mobile quality gates cleanly."""
+    blocks = []
+    leads = ["早", "午", "傍", "夜", "窗", "桌", "楼", "街", "风", "雨", "茶", "灯", "钟", "鞋", "纸", "杯", "椅", "墙", "门", "路"]
+    for i in range(32):
+        ld = leads[i % len(leads)]
+        blocks.append(
+            f"{ld}风吹过写字楼玻璃幕墙，{seed}端起搪瓷杯抿了口凉茶，翻开桌角那本发黄的流水账本，"
+            f"指尖在第三页的红圈上敲了两下，心里已经把对面的底牌算得七七八八。"
+        )
+    blocks.append(f"“你确定要把这笔账摊到董事会上？”{seed}眯起眼睛问道。")
+    blocks.append(ending)
+    return "\n\n".join(blocks)
+
+
+def test_v3_legacy_migration_backfill_and_100_chapter_funnel_memory(client: TestClient, monkeypatch):
+    from app import db as db_mod
+    from app import meme_bridge
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_v3_mem"})
+    writer_h = {"Authorization": "Bearer fnw_v3_mem"}
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
+
+    # 1. Create book with style_anchor & protagonist + 35 historical characters + 100 chapters
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "百章恒定记忆压测书",
+            "genre": "都市脑洞",
+            "story_bible": "核心世界观铁律：" + ("经济系统每逢周一结算股权与余额，严禁凭空刷钱。" * 40),
+            "style_anchor": "【文风锚点】周明把工牌往桌上一拍，顺手拎起半杯冰美式：“加班可以，三倍工资先到账。”",
+            "volumes": [
+                {"volume_no": 1, "title": "起势卷", "main_map": "海城写字楼", "main_boss": "钱万贯", "status": "completed"},
+                {"volume_no": 2, "title": "商战卷", "main_map": "省城金融街", "main_boss": "郑百川", "status": "active"},
+            ],
+            "characters": [
+                {
+                    "name": "周明",
+                    "role": "主角",
+                    "tier": "supporting",  # Simulate legacy DB row before backfill!
+                    "last_seen_chapter": 0,
+                    "stats_json": {"cash": 2550000, "in_world_time": "第12周·周三", "inventory": ["青铜怀表"]},
+                },
+                {
+                    "name": "赵无极",
+                    "role": "反派",
+                    "tier": "archived",
+                    "status": "jailed",
+                    "aliases": ["血手老怪", "老板", "老"],
+                    "milestones": ["第8章：强拆周明老宅反被废修关黑水牢"],
+                    "last_seen_chapter": 10,
+                },
+                {
+                    "name": "陈阿婆",
+                    "role": "配角",
+                    "tier": "archived",
+                    "status": "retired",
+                    "aliases": ["老板", "老"],  # Only stopword / 1-char alias -> must NOT falsely recall!
+                    "last_seen_chapter": 5,
+                },
+                {
+                    "name": "远期配角甲",
+                    "role": "配角",
+                    "tier": "supporting",
+                    "status": "活跃",
+                    "last_seen_chapter": 20,  # >15 chapters unseen at Ch 101 -> soft auto-folded!
+                },
+            ],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+
+    # Seed 30 more supporting/archived characters & 100 written chapters + pyramid summaries
+    for idx in range(1, 31):
+        db_mod.upsert_character(
+            bid,
+            {
+                "name": f"过场反派{idx:02d}",
+                "role": "反派",
+                "tier": "archived" if idx <= 20 else "supporting",
+                "status": "retired" if idx <= 20 else "活跃",
+                "last_seen_chapter": idx * 2,
+                "personality": "嚣张跋扈爱挑事" * 5,
+                "items_or_abilities": "长篇累赘的过期道具清单" * 6,
+            },
+        )
+    for ch_no in range(1, 101):
+        vol_no = 1 if ch_no <= 50 else 2
+        db_mod.upsert_chapter(
+            bid,
+            {
+                "volume_no": vol_no,
+                "volume_title": "起势卷" if vol_no == 1 else "商战卷",
+                "chapter_no": ch_no,
+                "title": f"测试第{ch_no}章",
+                "outline": f"第{ch_no}章剧情细纲推进。",
+                "content": f"周明在第{ch_no}章稳步推进计划。" + ("商场交锋暗流涌动。" * 35),
+                "summary": f"第{ch_no}章总结：周明完成阶段布局并打脸对手。",
+                "status": "ready",
+            },
+        )
+
+    # Cold-start backfill promotes legacy protagonist to tier='core' & backfills last_seen_chapter=100!
+    bf = client.post(f"/api/books/{bid}/memory-backfill", headers=admin_h)
+    assert bf.status_code == 200 and bf.json()["promoted"] >= 1
+    chars_after = client.get(f"/api/books/{bid}", headers=writer_h).json()["characters"]
+    mc = next(c for c in chars_after if c["name"] == "周明")
+    assert mc["tier"] == "core" and mc["last_seen_chapter"] == 100
+
+    # Add Volume 1 summary + Arc summaries
+    for s_payload in [
+        {"scope": "volume", "volume_no": 1, "start_chapter": 1, "end_chapter": 50, "summary": "第一卷终遗产：周明拿下海城市场，赵无极被关黑水牢。"},
+        {"scope": "arc", "volume_no": 2, "start_chapter": 51, "end_chapter": 60, "summary": "第51~60章：周明进军省城金融街并站稳脚跟。"},
+        {"scope": "arc", "volume_no": 2, "start_chapter": 61, "end_chapter": 70, "summary": "第61~70章：击溃郑家外围势力。"},
+    ]:
+        assert client.post(f"/api/agent/books/{bid}/summaries", headers=writer_h, json=s_payload).status_code == 200
+
+    # Add Chapter 101 outline mentioning "老板" (stopword!) and "血手老怪" (valid alias of archived 赵无极!)
+    ch101 = db_mod.upsert_chapter(
+        bid,
+        {
+            "volume_no": 2,
+            "volume_title": "商战卷",
+            "chapter_no": 101,
+            "title": "黑水牢旧敌重现",
+            "outline": "茶馆老板递来密信，声称血手老怪的旧部已潜入省城准备劫狱报复。",
+            "hook_plan": "信封夹层掉出一枚沾血玉牌。",
+            "status": "outline",
+        },
+    )
+
+    pack = client.get(f"/api/agent/writing-pack/{ch101['id']}", headers=writer_h).json()
+    mctx = pack["memory_context"]
+    mstats = pack["memory_stats"]
+
+    # Hard cap <= 7,500 chars even with 100 chapters & 34 characters!
+    assert len(mctx) <= 7500
+    assert mstats["total_chars"] == len(mctx) <= 7500
+    # L0 style anchor & protagonist ledger always preserved
+    assert "文风锚点" in mctx and "2550000" in mctx and "青铜怀表" in mctx
+    # Valid alias "血手老怪" unfroze archived 赵无极 WITH his milestone!
+    assert "赵无极" in mstats["recalled_chars"]
+    assert "强拆周明老宅反被废修关黑水牢" in mctx
+    # Stopword "老板" & 1-char "老" did NOT falsely unfreeze 陈阿婆!
+    assert "陈阿婆" not in mstats["recalled_chars"]
+    # Supporting char unseen >15 chapters was soft auto-folded
+    assert mstats["soft_folded_count"] >= 1
+
+
+def test_v3_deepseek_memory_daemon_guardrails_implicit_recall_and_revert(client: TestClient, monkeypatch):
+    from app import db as db_mod
+    from app import memory_daemon
+    from app import meme_bridge
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put(
+        "/api/settings",
+        headers=admin_h,
+        json={
+            "writer_api_key": "fnw_v3_ds",
+            "llm_api_key": "sk-mock-deepseek-key",
+        },
+    )
+    writer_h = {"Authorization": "Bearer fnw_v3_ds"}
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
+
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "记忆管家防幻觉测试",
+            "genre": "都市脑洞",
+            "characters": [
+                {"name": "周明", "role": "主角", "tier": "core", "stats_json": {"cash": 100000, "talisman": "一次性护身符"}},
+                {"name": "钱万贯", "role": "重要配角", "tier": "supporting", "aliases": ["老钱"]},
+                {
+                    "name": "赵无极",
+                    "role": "反派",
+                    "tier": "archived",
+                    "status": "jailed",
+                    "milestones": ["第3章：灭门案幕后主谋被关死牢"],
+                    "last_seen_chapter": 3,
+                },
+            ],
+            "chapters": [{"chapter_no": i, "title": f"第{i}章"} for i in range(1, 12)],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+    villain_id = next(c["id"] for c in bk["characters"] if c["name"] == "赵无极")
+
+    # Seed chapters 1..9 written so chapter 10 triggers automatic 10-ch Arc compression
+    for i in range(1, 10):
+        db_mod.upsert_chapter(bid, {"chapter_no": i, "title": f"第{i}章", "content": _make_clean_green_prose(), "summary": f"第{i}章摘要", "status": "ready"})
+
+    # Mock DeepSeek JSON responses for (a) post-submit maintenance+audit, (b) 10-ch arc compression, (c) implicit recall
+    def _mock_ds(system_prompt: str, user_prompt: str, **kwargs):
+        if "记忆路由助手" in system_prompt:
+            return {"char_ids": [villain_id], "foreshadow_ids": []}
+        if "记忆压缩专家" in system_prompt:
+            return {"summary": "第1~10章Arc压缩：周明站稳脚跟并查清钱家旧账。", "key_changes": {"permanent_gains": ["股权10%"]}}
+        return {
+            "chapter_summary": "第10章自动摘要：周明与老钱合作反杀。",
+            "character_updates": [
+                # Hallucination attempt: trying to kill & archive tier='core' protagonist -> MUST BE BLOCKED!
+                {"name": "周明", "tier": "archived", "status": "dead", "stats_patch": {"cash": 250000, "talisman": None}, "milestone": "收购城东仓库"},
+                # Alias dedup: "老钱" -> must merge into 钱万贯, NOT create clone!
+                {"name": "老钱", "location": "海城总行", "milestone": "暗中资助周明"},
+                # Generic background extras -> MUST BE FILTERED OUT!
+                {"name": "路人甲", "role": "配角"},
+                {"name": "保安", "role": "配角"},
+                # Legitimate new named character
+                {"name": "沈青崖", "role": "配角", "location": "古玩街", "milestone": "赠予周明线索"},
+            ],
+            "audit": {
+                "status": "clean",
+                "continuity_issues": [],
+                "spoiler_risks": [],
+                "compliance_warnings": [],
+                "ooc_notes": [],
+            },
+        }
+
+    monkeypatch.setattr(memory_daemon, "_call_deepseek_json", _mock_ds)
+
+    ch10 = next(c for c in bk["chapters"] if c["chapter_no"] == 10)
+    sub = client.post(
+        f"/api/agent/submit-chapter/{ch10['id']}",
+        headers=writer_h,
+        json={"content": _make_clean_green_prose(), "status": "ready"},
+    )
+    assert sub.status_code == 200
+    sub_j = sub.json()
+    assert sub_j["memory_job_id"]  # Background job triggered
+
+    # Verify results after background job completes (TestClient runs BackgroundTasks synchronously before returning!)
+    detail = client.get(f"/api/books/{bid}", headers=writer_h).json()
+    chars_map = {c["name"]: c for c in detail["characters"]}
+    # 1. Core protagonist protected from death/archive, while valid stats_patch (incl. null delete!) & milestone applied!
+    assert chars_map["周明"]["tier"] == "core"
+    assert chars_map["周明"]["status"] == "活跃"
+    assert chars_map["周明"]["stats_json"]["cash"] == 250000
+    assert "talisman" not in chars_map["周明"]["stats_json"]
+    assert any("收购城东仓库" in m for m in chars_map["周明"]["milestones"])
+    # Audit recorded the blocked hallucination!
+    ch10_after = next(c for c in detail["chapters"] if c["id"] == ch10["id"])
+    assert ch10_after["ai_audit_json"]["status"] == "alert"
+    assert any("已拦截自动改态" in x for x in ch10_after["ai_audit_json"]["continuity_issues"])
+
+    # 2. Alias dedup & generic extra filtering
+    assert "老钱" not in chars_map and chars_map["钱万贯"]["location"] == "海城总行"
+    assert "路人甲" not in chars_map and "保安" not in chars_map
+    assert "沈青崖" in chars_map
+
+    # 3. Automatic 10-chapter Arc pyramid summary generated!
+    assert any(s["scope"] == "arc" and s["start_chapter"] == 1 and s["end_chapter"] == 10 for s in detail["memory_summaries"])
+
+    # 4. Change log recorded & 1-click revert cleanly restores pre-change state + blocks double revert!
+    logs = detail["memory_change_logs"]
+    assert len(logs) >= 1
+    log_id = logs[0]["id"]
+    rev = client.post(f"/api/books/{bid}/memory-logs/{log_id}/revert", headers=admin_h)
+    assert rev.status_code == 200 and rev.json()["restored_chars"] >= 1 and rev.json()["deleted_chars"] >= 1
+    assert client.post(f"/api/books/{bid}/memory-logs/{log_id}/revert", headers=admin_h).status_code == 400
+    chars_reverted = {c["name"]: c for c in client.get(f"/api/books/{bid}", headers=writer_h).json()["characters"]}
+    assert chars_reverted["周明"]["stats_json"]["cash"] == 100000
+    assert "沈青崖" not in chars_reverted
+
+    # 5. Implicit semantic recall unfreezes 赵无极 when Ch 11 outline never mentions his name!
+    ch11 = next(c for c in bk["chapters"] if c["chapter_no"] == 11)
+    client.patch(
+        f"/api/chapters/{ch11['id']}",
+        headers=admin_h,
+        json={"outline": "当年灭门案的幕后黑手托人从死牢递出一张血书。"},
+    )
+    pack11 = client.get(f"/api/agent/writing-pack/{ch11['id']}", headers=writer_h).json()
+    assert "赵无极" in pack11["memory_stats"]["implicit_recalled_chars"]
+    assert "赵无极" in pack11["memory_context"]
+
+    # 6. Implicit recall graceful fallback when DeepSeek raises timeout
+    def _boom(*args, **kwargs):
+        raise TimeoutError("simulated 5s timeout")
+
+    monkeypatch.setattr(memory_daemon, "_call_deepseek_json", _boom)
+    pack11_fb = client.get(f"/api/agent/writing-pack/{ch11['id']}", headers=writer_h)
+    assert pack11_fb.status_code == 200 and pack11_fb.json()["memory_stats"]["implicit_recalled_chars"] == []
+
+
+def test_v3_publisher_unready_lock_metrics_upsert_and_rbac(client: TestClient, monkeypatch):
+    from app import memory_daemon
+    from app import meme_bridge
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put(
+        "/api/settings",
+        headers=admin_h,
+        json={
+            "writer_api_key": "fnw_v3_pubtest",
+            "publisher_api_key": "fnp_v3_pubtest",
+            "llm_api_key": "sk-mock-key",
+        },
+    )
+    writer_h = {"Authorization": "Bearer fnw_v3_pubtest"}
+    pub_h = {"Authorization": "Bearer fnp_v3_pubtest"}
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
+    # Disable auto-memory for this RBAC test to keep it focused
+    client.put("/api/settings", headers=admin_h, json={"deepseek_daemon_flags": {"deepseek_auto_memory": False, "deepseek_auto_compress": False, "deepseek_semantic_audit": False}})
+
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={"title": "发布闭环与赛马数据测试", "chapters": [{"chapter_no": 1, "title": "第一章"}]},
+    ).json()
+    bid = bk["book"]["id"]
+    ch_id = bk["chapters"][0]["id"]
+
+    # Submit green ready chapter -> visible in publish queue
+    sub = client.post(f"/api/agent/submit-chapter/{ch_id}", headers=writer_h, json={"content": _make_clean_green_prose(), "status": "ready"})
+    assert sub.status_code == 200 and sub.json()["chapter"]["status"] == "ready"
+    assert len(client.get(f"/api/chapters/queue?book_id={bid}", headers=pub_h).json()["items"]) == 1
+
+    # Unready -> moves to draft + locked_for_edit=True -> excluded from publish queue!
+    ur = client.post(f"/api/chapters/{ch_id}/unready", headers=writer_h)
+    assert ur.status_code == 200 and ur.json()["item"]["status"] == "draft" and ur.json()["item"]["locked_for_edit"] is True
+    assert len(client.get(f"/api/chapters/queue?book_id={bid}", headers=pub_h).json()["items"]) == 0
+
+    # Re-submit ready -> unlocks automatically!
+    sub2 = client.post(f"/api/agent/submit-chapter/{ch_id}", headers=writer_h, json={"content": _make_clean_green_prose(), "status": "ready"})
+    assert sub2.json()["chapter"]["locked_for_edit"] is False
+    assert len(client.get(f"/api/chapters/queue?book_id={bid}", headers=pub_h).json()["items"]) == 1
+
+    # Publish failure reported by publisher -> recorded; Writer cannot call publish-failed (401)
+    assert client.post(f"/api/chapters/{ch_id}/publish-failed", headers=writer_h, json={"error": "x"}).status_code == 401
+    pf = client.post(f"/api/chapters/{ch_id}/publish-failed", headers=pub_h, json={"error": "番茄风控验证码超时"})
+    assert pf.status_code == 200 and pf.json()["item"]["publish_attempts"] == 1
+
+    # Mark published -> auto-clears publish_error & blocks unready (400)!
+    mp = client.post(f"/api/chapters/{ch_id}/mark-published", headers=pub_h, json={"published_url": "https://fanqienovel.com/1"})
+    assert mp.status_code == 200 and mp.json()["item"]["publish_error"] == ""
+    assert client.post(f"/api/chapters/{ch_id}/unready", headers=writer_h).status_code == 400
+
+    # Publishing Agent pushes daily metrics twice for same date -> idempotent UPSERT (1 row) + matrix retention badge!
+    assert client.post(f"/api/publisher/books/{bid}/metrics", headers=writer_h, json={"readers_active": 100}).status_code == 401
+    m1 = client.post(
+        f"/api/publisher/books/{bid}/metrics",
+        headers=pub_h,
+        json={"record_date": "2026-11-29", "readers_active": 8000, "shelf_count": 2100, "completion_ch1": 62.5, "completion_ch3": 51.0, "completion_ch10": 29.5, "daily_revenue": 180.5},
+    )
+    m2 = client.post(
+        f"/api/publisher/books/{bid}/metrics",
+        headers=pub_h,
+        json={"record_date": "2026-11-29", "readers_active": 12500, "shelf_count": 3200, "completion_ch1": 64.0, "completion_ch3": 53.0, "completion_ch10": 31.2, "daily_revenue": 265.0},
+    )
+    assert m1.status_code == 200 and m2.status_code == 200
+    bundle = client.get(f"/api/books/{bid}/metrics", headers=writer_h).json()
+    assert len(bundle["metrics"]) == 1 and bundle["metrics"][0]["readers_active"] == 12500
+
+    ov = client.get("/api/matrix/overview", headers=writer_h).json()["items"][0]
+    assert ov["retention_badge"] == "🔥 建议提权加更"
+
+    # Style anchor extraction & AI retention diagnosis (mocked DeepSeek)
+    def _mock_adv(sys_p, user_p, **kwargs):
+        if "文风总监" in sys_p:
+            return {"style_anchor": "原生文风样本：周明抿茶冷笑，一句顶十句。", "voice_notes": "犀利松弛"}
+        return {
+            "verdict": "建议提权加更",
+            "diagnosis_summary": "完读率极佳，建议拉高日更。",
+            "golden_three_fixes": ["保持前300字高密度冲突"],
+            "packaging_proposals": [{"title": "测试爆款新书名", "blurb": "测试简介", "angle": "强反差"}],
+        }
+
+    monkeypatch.setattr(memory_daemon, "_call_deepseek_json", _mock_adv)
+    sa = client.post(f"/api/books/{bid}/extract-style-anchor", headers=writer_h)
+    assert sa.status_code == 200 and "原生文风样本" in sa.json()["style_anchor"]
+    diag = client.post(f"/api/books/{bid}/retention-diagnosis", headers=admin_h)
+    assert diag.status_code == 200 and diag.json()["verdict"] == "建议提权加更"
+
+
+def test_v3_long_run_hook_dedup_bidirectional_emotion_and_ssot_anchor_export(client: TestClient, tmp_path, monkeypatch):
+    import importlib.util
+    from app import meme_bridge
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_v3_long"})
+    writer_h = {"Authorization": "Bearer fnw_v3_long"}
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
+
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "长跑质检与SSOT锚点测试",
+            "characters": [{"name": "周明", "role": "主角", "stats_json": {"cash": 1000}}],
+            "chapters": [{"chapter_no": i, "title": f"第{i}章"} for i in range(1, 6)],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+
+    # Submit 4 consecutive high-climax chapters (emotion_score=4) with repeated "手机震动" endings
+    last_qr = {}
+    for ch in bk["chapters"][:4]:
+        prose = _make_clean_green_prose(ending="桌上的手机震动起来，屏幕弹出一条匿名威胁短信！")
+        r = client.post(
+            f"/api/agent/submit-chapter/{ch['id']}",
+            headers=writer_h,
+            json={
+                "content": prose,
+                "status": "ready",
+                "emotion_score": 4,
+                "character_updates": [{"name": "周明", "stats_patch": {"cash": 1000 + ch["chapter_no"] * 500}}],
+            },
+        )
+        assert r.status_code == 200
+        last_qr = r.json()["quality_report"]
+        assert r.json()["stats_diff"][0]["delta"] == 500
+
+    # Gentle hook warning triggered on 3rd/4th repeat WITHOUT degrading green status!
+    assert last_qr["level"] == "green"
+    assert any("手机/警报突响断章" in w for w in last_qr.get("hook_warnings") or [])
+
+    # 5th chapter writing pack gets bidirectional fatigue alert (4 consecutive >=4 climaxes)!
+    pack5 = client.get(f"/api/agent/writing-pack/{bk['chapters'][4]['id']}", headers=writer_h).json()
+    assert any("高潮过密防疲劳" in a for a in pack5["pacing_alerts"])
+
+    # SSOT anchor-safe export preserves hand-written notes outside STUDIO-SYNC block!
+    sync_path = Path(r"C:\Users\cheng\.gemini\antigravity\scratch\fanqie-novels-workspace\scripts\studio_sync.py")
+    spec = importlib.util.spec_from_file_location("studio_sync_mod", sync_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    book_dir = tmp_path / "test_book"
+    detail = client.get(f"/api/books/{bid}", headers=writer_h).json()
+    # First export creates anchored files
+    mod.export_book_docs_to_dir(bid, book_dir, detail_override=detail)
+    p03 = book_dir / "03_characters.md"
+    assert "周明" in p03.read_text(encoding="utf-8") and "3000" in p03.read_text(encoding="utf-8")
+
+    # Add hand-written notes above and below anchors, then re-export -> hand-written notes preserved 100%!
+    original = p03.read_text(encoding="utf-8")
+    custom_note_top = "<!-- 作者手写顶部备忘：千万别忘了第二卷伏笔 -->\n"
+    custom_note_bottom = "\n## ✍️ 手写人物关系草图\n周明 <-> 隐藏导师\n"
+    p03.write_text(custom_note_top + original + custom_note_bottom, encoding="utf-8")
+
+    mod.export_book_docs_to_dir(bid, book_dir, detail_override=detail)
+    refreshed = p03.read_text(encoding="utf-8")
+    assert "作者手写顶部备忘" in refreshed
+    assert "手写人物关系草图" in refreshed
+    assert "周明" in refreshed
+
+
+
 
 
 

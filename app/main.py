@@ -32,7 +32,9 @@ from app.config import (
 from app import cover as cover_mod
 from app.cover import generate_ai_cover, render_book_cover, save_uploaded_book_cover
 from app.db import (
+    add_packaging_experiment,
     add_task_log,
+    backfill_book_character_memory,
     backup_database,
     create_book,
     create_foreshadow,
@@ -42,9 +44,11 @@ from app.db import (
     delete_character,
     delete_faction,
     delete_foreshadow,
+    delete_memory_summary,
     delete_skill_preset,
     delete_timeline_event,
     delete_volume,
+    detect_missing_compressions,
     get_all_app_settings,
     get_book,
     get_chapter,
@@ -53,17 +57,22 @@ from app.db import (
     get_next_unwritten_chapter,
     get_skill_preset,
     init_db,
+    list_book_metrics,
     list_books,
     list_chapter_revisions,
     list_chapters,
     list_characters,
     list_factions,
     list_foreshadows,
+    list_memory_change_logs,
+    list_memory_summaries,
+    list_packaging_experiments,
     list_skill_presets,
     list_task_logs,
     list_timeline_events,
     list_volumes,
     query_publish_queue,
+    revert_memory_change_log,
     save_chapter_revision,
     set_app_settings,
     update_book,
@@ -74,11 +83,21 @@ from app.db import (
     update_timeline_event,
     update_volume,
     upgrade_default_skill_presets,
+    upsert_book_metrics,
     upsert_chapter,
     upsert_character,
     upsert_faction,
+    upsert_memory_summary,
     upsert_skill_preset,
     upsert_volume,
+)
+from app.memory_daemon import (
+    extract_book_style_anchor,
+    generate_retention_diagnosis,
+    get_deepseek_daemon_flags,
+    has_llm_configured,
+    run_implicit_entity_recall,
+    run_post_submit_maintenance,
 )
 from app.meme_bridge import fetch_memes_for_chapter, get_runtime_meme_kb_config, test_meme_kb_connection
 from app.writer import (
@@ -356,6 +375,7 @@ class SettingsUpdateReq(BaseModel):
     image_base_url: Optional[str] = None
     image_model: Optional[str] = None
     agent_permissions: Optional[Dict[str, bool]] = None
+    deepseek_daemon_flags: Optional[Dict[str, bool]] = None
 
 
 class GlobalRulesReq(BaseModel):
@@ -427,6 +447,7 @@ class BookCreateReq(BaseModel):
     tags: List[str] = Field(default_factory=list)
     premise: str = ""
     story_bible: str = ""
+    style_anchor: str = ""
     cover_style: str = "urban_neon"
     priority: int = Field(default=5, ge=1, le=10)
     daily_target_chapters: int = Field(default=2, ge=1, le=10)
@@ -450,6 +471,7 @@ class BookUpdateReq(BaseModel):
     tags: Optional[List[str]] = None
     premise: Optional[str] = None
     story_bible: Optional[str] = None
+    style_anchor: Optional[str] = None
     golden_three_eval: Optional[str] = None
     cover_style: Optional[str] = None
     status: Optional[str] = None
@@ -470,6 +492,33 @@ class CharacterReq(BaseModel):
     items_or_abilities: str = ""
     status: str = "活跃"
     notes: str = ""
+    tier: Optional[str] = None
+    aliases: Optional[List[str]] = None
+    stats_json: Optional[Dict[str, Any]] = None
+    stats_patch: Optional[Dict[str, Any]] = None
+    milestones: Optional[List[str]] = None
+    milestones_add: Optional[List[str]] = None
+    last_seen_chapter: Optional[int] = None
+
+
+class CharacterPatchReq(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    role: Optional[str] = None
+    personality: Optional[str] = None
+    appearance: Optional[str] = None
+    realm_or_level: Optional[str] = None
+    location: Optional[str] = None
+    relationships: Optional[str] = None
+    items_or_abilities: Optional[str] = None
+    status: Optional[str] = None
+    notes: Optional[str] = None
+    tier: Optional[str] = None
+    aliases: Optional[List[str]] = None
+    stats_json: Optional[Dict[str, Any]] = None
+    stats_patch: Optional[Dict[str, Any]] = None
+    milestones: Optional[List[str]] = None
+    milestones_add: Optional[List[str]] = None
+    last_seen_chapter: Optional[int] = None
 
 
 class ForeshadowReq(BaseModel):
@@ -578,7 +627,51 @@ class FactionReq(BaseModel):
     territory: str = ""
     resources: str = ""
     relation: str = "中立"
+    status: str = "active"
     notes: str = ""
+
+
+class FactionPatchReq(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=60)
+    kind: Optional[str] = None
+    leaders: Optional[str] = None
+    territory: Optional[str] = None
+    resources: Optional[str] = None
+    relation: Optional[str] = None
+    status: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class MemorySummaryReq(BaseModel):
+    scope: str = "arc"  # arc | volume
+    volume_no: int = Field(default=1, ge=1)
+    start_chapter: int = Field(..., ge=1)
+    end_chapter: int = Field(..., ge=1)
+    summary: str = Field(..., min_length=10, max_length=1200)
+    key_changes_json: Dict[str, Any] = Field(default_factory=dict)
+
+
+class BookMetricsReq(BaseModel):
+    record_date: str = ""
+    readers_active: int = Field(default=0, ge=0)
+    shelf_count: int = Field(default=0, ge=0)
+    completion_ch1: float = Field(default=0.0, ge=0.0, le=100.0)
+    completion_ch3: float = Field(default=0.0, ge=0.0, le=100.0)
+    completion_ch10: float = Field(default=0.0, ge=0.0, le=100.0)
+    daily_revenue: float = Field(default=0.0, ge=0.0)
+    notes: str = ""
+
+
+class PackagingExperimentReq(BaseModel):
+    changed_at: str = ""
+    title_used: str = ""
+    cover_style: str = ""
+    blurb_version: str = ""
+    ctr_note: str = ""
+
+
+class PublishFailedReq(BaseModel):
+    error: str = Field(..., min_length=1, max_length=500)
 
 
 class VolumeReq(BaseModel):
@@ -608,6 +701,7 @@ class AgentBookInitReq(BaseModel):
     tags: List[str] = Field(default_factory=list)
     premise: str = ""
     story_bible: str = ""
+    style_anchor: str = ""
     golden_three_eval: str = ""
     cover_style: str = "urban_neon"
     priority: int = Field(default=5, ge=1, le=10)
@@ -733,6 +827,7 @@ def read_settings():
         "image_model": saved.get("image_model") or "Kwai-Kolors/Kolors",
         "agent_permissions": get_effective_agent_permissions(),
         "agent_permission_catalog": AGENT_PERMISSION_CATALOG,
+        "deepseek_daemon_flags": get_deepseek_daemon_flags(),
     }
 
 
@@ -768,6 +863,12 @@ def update_settings(req: SettingsUpdateReq):
             if k in current:
                 current[k] = bool(v)
         updates["agent_permissions"] = json.dumps(current, ensure_ascii=False)
+    if req.deepseek_daemon_flags is not None:
+        cur_flags = get_deepseek_daemon_flags()
+        for k, v in req.deepseek_daemon_flags.items():
+            if k in cur_flags:
+                cur_flags[k] = bool(v)
+        updates["deepseek_daemon_flags"] = json.dumps(cur_flags, ensure_ascii=False)
     if updates:
         set_app_settings(updates)
     return {"ok": True, "settings": read_settings()}
@@ -968,6 +1069,11 @@ def get_book_detail(book_id: int):
         "timeline_events": list_timeline_events(book_id),
         "chapters": chapters,
         "pacing": pacing,
+        "memory_summaries": list_memory_summaries(book_id),
+        "memory_change_logs": list_memory_change_logs(book_id, limit=25),
+        "compression_alerts": detect_missing_compressions(book_id),
+        "metrics": list_book_metrics(book_id, limit=30),
+        "packaging_experiments": list_packaging_experiments(book_id, limit=20),
     }
 
 
@@ -1025,11 +1131,11 @@ def upload_book_cover_endpoint(book_id: int, req: CoverUploadReq):
 # Characters & Foreshadows
 @app.post("/api/books/{book_id}/characters", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def add_character(book_id: int, req: CharacterReq):
-    return {"ok": True, "item": upsert_character(book_id, req.model_dump())}
+    return {"ok": True, "item": upsert_character(book_id, req.model_dump(exclude_none=True))}
 
 
 @app.patch("/api/characters/{char_id}", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
-def edit_character(char_id: int, req: CharacterReq):
+def edit_character(char_id: int, req: CharacterPatchReq):
     item = update_character(char_id, req.model_dump(exclude_unset=True))
     if not item:
         raise HTTPException(status_code=404, detail="未找到该人物")
@@ -1091,7 +1197,7 @@ def add_faction_endpoint(book_id: int, req: FactionReq):
 
 
 @app.patch("/api/factions/{faction_id}", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
-def edit_faction_endpoint(faction_id: int, req: FactionReq):
+def edit_faction_endpoint(faction_id: int, req: FactionPatchReq):
     item = update_faction(faction_id, req.model_dump(exclude_unset=True))
     if not item:
         raise HTTPException(status_code=404, detail="未找到该势力")
@@ -1446,6 +1552,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
     timeline_events = list_timeline_events(book["id"])
     factions = list_factions(book["id"])
     volumes = list_volumes(book["id"])
+    memory_summaries = list_memory_summaries(book["id"])
     meme_res = fetch_memes_for_chapter(
         book_id=book["id"],
         genre=book["genre"],
@@ -1466,8 +1573,11 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         timeline_events=timeline_events,
         factions=factions,
         volumes=volumes,
+        memory_summaries=memory_summaries,
+        implicit_recall_fn=run_implicit_entity_recall,
     )
     pacing = analyze_pacing_and_foreshadows(chapters, foreshadows, target_chapter_no=int(ch["chapter_no"]))
+    compression_alerts = detect_missing_compressions(book["id"])
     unwritten_cnt = sum(1 for c in chapters if c.get("status") == "outline" or not str(c.get("content") or "").strip())
     outline_warning = (
         f"🟠 本书仅剩 {unwritten_cnt} 章待写细纲（含本章），写完后请及时调用 push-outlines 续写下 8 章细纲！"
@@ -1479,6 +1589,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "has_task": True,
         "dispatch_reason": ch.get("dispatch_reason") or "",
         "outline_warning": outline_warning,
+        "compression_alerts": compression_alerts,
         "book": book,
         "chapter": ch,
         "volumes": volumes,
@@ -1486,6 +1597,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "applied_skill_ids": [book["skill_preset_id"], *[s for s in extra_sids if s != book["skill_preset_id"]]],
         "skill_rules": skill_rules,
         "memory_context": prompts["memory_context"],
+        "memory_stats": prompts.get("memory_stats") or {},
         "pacing_alerts": pacing["pacing_alerts"],
         "overdue_foreshadows": pacing["overdue_foreshadows"],
         "memes": meme_res["items"],
@@ -1518,6 +1630,7 @@ def agent_create_book(req: AgentBookInitReq):
             "tags": req.tags,
             "premise": req.premise,
             "story_bible": req.story_bible,
+            "style_anchor": req.style_anchor,
             "golden_three_eval": req.golden_three_eval,
             "cover_style": req.cover_style,
             "priority": req.priority,
@@ -1646,8 +1759,8 @@ def agent_writing_pack_by_id(chapter_id: int, meme_query: str = Query(default=""
 
 
 @app.post("/api/agent/submit-chapter/{chapter_id}", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
-def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
-    """Server Writing Agent submits finished prose + optional state diff -> runs hard quality gate & updates memory DB."""
+def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: BackgroundTasks):
+    """Server Writing Agent submits finished prose + optional state diff -> runs hard quality gate, updates memory DB & triggers unified DeepSeek daemon."""
     ch = get_chapter(chapter_id)
     if not ch:
         raise HTTPException(status_code=404, detail="未找到该章节")
@@ -1665,7 +1778,6 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
     }
     qr = _evaluate_chapter_with_context(preview_ch, book)
 
-    # Dry-run mode: only run quality gate without mutating DB, snapshots, or memory state!
     if req.dry_run:
         return {
             "ok": True,
@@ -1691,18 +1803,18 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
         if req.emotion_score is not None
         else estimate_chapter_emotion(cleaned_content, ch.get("scene_tags"))
     )
-    updated = update_chapter(
-        chapter_id,
-        {
-            "title": preview_ch["title"],
-            "content": cleaned_content,
-            "used_meme_terms": cleaned_memes,
-            "summary": req.summary.strip() if req.summary.strip() else None,
-            "emotion_score": em_score,
-            "emotion_note": req.emotion_note.strip() if req.emotion_note.strip() else None,
-            "status": effective_status,
-        },
-    ) or ch
+    ch_update_payload: Dict[str, Any] = {
+        "title": preview_ch["title"],
+        "content": cleaned_content,
+        "used_meme_terms": cleaned_memes,
+        "summary": req.summary.strip() if req.summary.strip() else None,
+        "emotion_score": em_score,
+        "emotion_note": req.emotion_note.strip() if req.emotion_note.strip() else None,
+        "status": effective_status,
+    }
+    if effective_status == "ready":
+        ch_update_payload["locked_for_edit"] = False
+    updated = update_chapter(chapter_id, ch_update_payload) or ch
 
     state_diff: Dict[str, Any] = {
         "summary": req.summary.strip(),
@@ -1724,7 +1836,18 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
         or req.timeline_events
     )
     should_apply_state = (effective_status == "ready") or bool(req.apply_state_on_draft)
-    if should_apply_state and not has_agent_diff and req.auto_sync_state:
+    daemon_flags = get_deepseek_daemon_flags()
+    daemon_wants_run = (
+        effective_status == "ready"
+        and has_llm_configured()
+        and any(
+            daemon_flags.get(k, True)
+            for k in ("deepseek_auto_memory", "deepseek_auto_compress", "deepseek_semantic_audit")
+        )
+    )
+
+    # Legacy blocking fallback ONLY if daemon auto-memory is off
+    if should_apply_state and not has_agent_diff and req.auto_sync_state and not (daemon_wants_run and daemon_flags.get("deepseek_auto_memory", True)):
         try:
             state_diff = extract_chapter_state_diff(
                 book=book,
@@ -1737,19 +1860,24 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
         except Exception:
             pass
 
-    empty_applied = {
+    empty_applied: Dict[str, Any] = {
         "chars_updated": 0,
         "fs_added": 0,
         "fs_progressed": 0,
         "fs_resolved": 0,
         "timeline_added": 0,
         "factions_updated": 0,
+        "stats_diff": [],
     }
-    applied = (
-        apply_state_diff_to_db(book["id"], int(updated["chapter_no"]), state_diff)
-        if (has_agent_diff and should_apply_state)
-        else empty_applied
-    )
+    if should_apply_state:
+        applied = apply_state_diff_to_db(
+            book["id"],
+            int(updated["chapter_no"]),
+            state_diff if has_agent_diff else {},
+            chapter_content=cleaned_content,
+        )
+    else:
+        applied = empty_applied
 
     updated = update_chapter(
         chapter_id,
@@ -1759,6 +1887,33 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
             "state_diff": state_diff,
         },
     ) or updated
+
+    # Unified single-pass async DeepSeek memory maintenance + pyramid compression + semantic audit
+    memory_job_id = ""
+    if daemon_wants_run:
+        agent_updated_names = [
+            str(cu.get("name") or "").strip()
+            for cu in (req.character_updates or [])
+            if isinstance(cu, dict) and str(cu.get("name") or "").strip()
+        ]
+        bid_cap = int(book["id"])
+        cid_cap = int(chapter_id)
+        ch_no_cap = int(updated["chapter_no"])
+
+        def _daemon_job():
+            return run_post_submit_maintenance(
+                book_id=bid_cap,
+                chapter_id=cid_cap,
+                agent_already_updated_chars=agent_updated_names,
+            )
+
+        job_info = _enqueue_job(
+            bg,
+            "deepseek_memory_daemon",
+            f"DeepSeek 记忆管家正在维护《{book['title']}》第{ch_no_cap}章记忆、压缩与语义审计...",
+            _daemon_job,
+        )
+        memory_job_id = job_info["job_id"]
 
     downgrade_note = "｜⚠️质检非green已强降draft" if downgraded_to_draft else ""
     summary = (
@@ -1774,6 +1929,8 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
         "downgraded_to_draft": downgraded_to_draft,
         "state_deferred": bool(has_agent_diff and not should_apply_state),
         "state_applied": applied,
+        "stats_diff": applied.get("stats_diff") or [],
+        "memory_job_id": memory_job_id,
     }
 
 
@@ -1854,11 +2011,152 @@ def mark_chapter_published(chapter_id: int, req: MarkPublishedReq):
     """Allowed ONLY for Admin or external Publishing Agents using publisher_api_key to close the Fanqie upload loop."""
     updated = update_chapter(
         chapter_id,
-        {"status": "published", "published_at": now_iso(), "published_url": req.published_url.strip()},
+        {
+            "status": "published",
+            "published_at": now_iso(),
+            "published_url": req.published_url.strip(),
+            "publish_error": "",
+            "locked_for_edit": False,
+        },
     )
     if not updated:
         raise HTTPException(status_code=404, detail="未找到该章节")
     return {"ok": True, "item": updated}
+
+
+@app.post("/api/chapters/{chapter_id}/unready", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
+def unready_chapter_for_edit(chapter_id: int):
+    """Safely move an unpublished `ready` chapter back to `draft` and lock it for editing (blocks `published` chapters!)."""
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    if ch.get("status") == "published":
+        raise HTTPException(status_code=400, detail="该章节已发布到番茄，严禁退回草稿以防重复发布")
+    if ch.get("status") != "ready":
+        raise HTTPException(status_code=400, detail=f"仅支持将 ready 状态章节退回修稿（当前状态：{ch.get('status')}）")
+    updated = update_chapter(chapter_id, {"status": "draft", "locked_for_edit": True})
+    add_task_log("unready_chapter", "success", f"第 {ch['chapter_no']} 章《{ch['title']}》已退回 draft 并加修稿锁")
+    return {"ok": True, "item": updated}
+
+
+@app.post("/api/chapters/{chapter_id}/publish-failed", dependencies=[Depends(require_publisher_perm("publisher.metrics_write"))])
+def report_chapter_publish_failed(chapter_id: int, req: PublishFailedReq):
+    """Publishing Agent reports upload failure -> records error & attempts for dashboard red alert."""
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    attempts = int(ch.get("publish_attempts") or 0) + 1
+    updated = update_chapter(
+        chapter_id,
+        {"publish_error": req.error.strip()[:500], "publish_attempts": attempts},
+    )
+    add_task_log("publish_failed", "error", f"第 {ch['chapter_no']} 章《{ch['title']}》发布失败(第{attempts}次)：{req.error.strip()[:120]}")
+    return {"ok": True, "item": updated}
+
+
+# ---------- V3 Pyramid Memory, Change Logs, Style Anchor & Retention Advisor ----------
+
+
+@app.post("/api/agent/books/{book_id}/summaries", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
+def upsert_book_memory_summary(book_id: int, req: MemorySummaryReq):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    if req.end_chapter < req.start_chapter:
+        raise HTTPException(status_code=400, detail="end_chapter 不能小于 start_chapter")
+    item = upsert_memory_summary(book_id, req.model_dump())
+    add_task_log("memory_summary", "success", f"book_id={book_id} 写入 {item['scope']} 摘要（第{item['start_chapter']}~{item['end_chapter']}章）")
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/summaries/{summary_id}", dependencies=[Depends(require_writer_perm("writer.delete_items"))])
+def remove_memory_summary(summary_id: int):
+    if not delete_memory_summary(summary_id):
+        raise HTTPException(status_code=404, detail="未找到该阶段摘要")
+    return {"ok": True}
+
+
+@app.get("/api/books/{book_id}/memory-logs", dependencies=[Depends(verify_read_auth)])
+def read_book_memory_logs(book_id: int, limit: int = Query(default=30, ge=1, le=100)):
+    return {
+        "items": list_memory_change_logs(book_id, limit=limit),
+        "summaries": list_memory_summaries(book_id),
+        "compression_alerts": detect_missing_compressions(book_id),
+    }
+
+
+@app.post("/api/books/{book_id}/memory-logs/{log_id}/revert", dependencies=[Depends(verify_admin_auth)])
+def revert_book_memory_log(book_id: int, log_id: int):
+    try:
+        res = revert_memory_change_log(book_id, log_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    add_task_log("memory_log_revert", "success", res["summary"])
+    return res
+
+
+@app.post("/api/books/{book_id}/memory-backfill", dependencies=[Depends(verify_admin_auth)])
+def trigger_book_memory_backfill(book_id: int):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    res = backfill_book_character_memory(book_id)
+    return {"ok": True, **res}
+
+
+@app.post("/api/books/{book_id}/extract-style-anchor", dependencies=[Depends(require_writer_perm("writer.books_write"))])
+def extract_style_anchor_endpoint(book_id: int):
+    try:
+        return extract_book_style_anchor(book_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"文风锚点提炼失败：{e}")
+
+
+# ---------- V3 Publishing Agent Metrics Feedback & AI Retention Diagnosis ----------
+
+
+@app.post("/api/publisher/books/{book_id}/metrics", dependencies=[Depends(require_publisher_perm("publisher.metrics_write"))])
+def publisher_upsert_metrics(book_id: int, req: BookMetricsReq):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    item = upsert_book_metrics(book_id, req.model_dump())
+    add_task_log(
+        "book_metrics",
+        "success",
+        f"book_id={book_id} {item['record_date']} 实盘回流：在读 {item['readers_active']}｜3章完读 {item['completion_ch3']}%｜10章完读 {item['completion_ch10']}%",
+    )
+    return {"ok": True, "item": item}
+
+
+@app.post("/api/publisher/books/{book_id}/packaging", dependencies=[Depends(require_publisher_perm("publisher.metrics_write"))])
+def publisher_add_packaging_experiment(book_id: int, req: PackagingExperimentReq):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    item = add_packaging_experiment(book_id, req.model_dump())
+    return {"ok": True, "item": item}
+
+
+@app.get("/api/books/{book_id}/metrics", dependencies=[Depends(verify_read_auth)])
+def get_book_metrics_bundle(book_id: int):
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    return {
+        "metrics": list_book_metrics(book_id, limit=30),
+        "packaging_experiments": list_packaging_experiments(book_id, limit=20),
+    }
+
+
+@app.post("/api/books/{book_id}/retention-diagnosis", dependencies=[Depends(verify_admin_auth)])
+def book_retention_diagnosis_endpoint(book_id: int):
+    flags = get_deepseek_daemon_flags()
+    if not flags.get("deepseek_retention_advisor", True):
+        raise HTTPException(status_code=400, detail="已在「⚙️ 设置」中关闭 AI 留存诊断开关")
+    try:
+        return generate_retention_diagnosis(book_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"AI 留存诊断失败：{e}")
 
 
 # ---------- Jobs, Logs & Backup ----------

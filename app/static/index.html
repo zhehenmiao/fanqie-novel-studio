@@ -561,9 +561,11 @@
         <button onclick="saveCurrentChapter()">💾 保存</button>
         <button onclick="copyCurrentChapter()">📋 复制纯文</button>
         <button class="btn-green" onclick="quickSetChapterStatus('ready')">🟢 设为待发</button>
+        <button id="unreadyBtn" class="btn-sm" style="display:none;border-color:#F59E0B;color:#B45309" onclick="triggerUnreadyChapter()">🔒 退回修稿</button>
       </div>
 
       <div id="edQualityBanner" style="display:none"></div>
+      <div id="edAiAuditBox" style="display:none;margin:8px 14px 0;padding:9px 12px;border-radius:10px;background:#FFF7ED;border:1px solid #FDBA74;font-size:12px;line-height:1.6"></div>
       <div id="edDeepReviewBox" style="display:none;margin:8px 14px 0;padding:10px 12px;border-radius:10px;background:var(--indigo-soft);border:1px solid #C8DAFF;font-size:12px;line-height:1.6"></div>
       <div id="edMemesUsedBar" style="display:none;padding:8px 16px 0"></div>
 
@@ -583,6 +585,7 @@
         <div class="rtab" id="rtab-chars" onclick="switchRightTab('chars')">👤人物(<span id="charCount">0</span>)</div>
         <div class="rtab" id="rtab-fs" onclick="switchRightTab('fs')">🧵伏笔(<span id="fsCount">0</span>)</div>
         <div class="rtab" id="rtab-tl" onclick="switchRightTab('tl')">⏳真相(<span id="tlCount">0</span>)</div>
+        <div class="rtab" id="rtab-mem" onclick="switchRightTab('mem')">🧠记忆(<span id="memSumCount">0</span>)</div>
       </div>
 
       <!-- Tab 1: Live Meme Pool from meme-kb -->
@@ -637,6 +640,20 @@
           <button class="btn-sm btn-primary" onclick="openTlModal()">＋记真相</button>
         </div>
         <div id="tlList"></div>
+      </div>
+
+      <!-- Tab 5: V3 Pyramid Memory & DeepSeek Auto-Maintenance Logs -->
+      <div class="rpane" id="rpane-mem">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px">
+          <span style="font-size:11px;font-weight:800;color:var(--ink)">📦 金字塔阶段摘要（10章Arc / 卷终遗产）</span>
+          <button class="btn-sm" onclick="triggerMemoryBackfill()" title="为老书一键回填主角核心层级与历史出场章号">🔄 回填老书</button>
+        </div>
+        <div id="memCompressionAlerts" style="margin-bottom:8px"></div>
+        <div id="memSummariesList" style="margin-bottom:12px"></div>
+        <div style="padding-top:8px;border-top:1px dashed var(--border);margin-bottom:6px;font-size:11px;font-weight:800;color:var(--ink)">
+          🤖 DeepSeek 自动维护日志（支持一键撤销）
+        </div>
+        <div id="memChangeLogsList"></div>
       </div>
     </aside>
   </main>
@@ -782,6 +799,13 @@
       <div class="form-group">
         <label>🏛️ 核心设定圣经（世界观 / 金手指铁律 / 境界体系 — 每章自动注入防吃书）</label>
         <textarea id="bmBible" rows="6"></textarea>
+      </div>
+      <div class="form-group">
+        <label style="display:flex;justify-content:space-between;align-items:center">
+          <span>🧬 本书原生文风锚点 Style Anchor（300~500 字，固定注入 L0 防止百章文风稀释）</span>
+          <button class="btn-sm btn-soft" type="button" id="bmExtractAnchorBtn" onclick="extractStyleAnchor()">✨ AI 自动提炼锚点</button>
+        </label>
+        <textarea id="bmStyleAnchor" rows="4" placeholder="粘贴黄金三章或高分章中最具人味儿/口癖/对话节奏的一段原生正文，或点击右上角由 DeepSeek 自动提炼..."></textarea>
       </div>
       <div class="form-group">
         <label>🏆 黄金三章签约潜力评估</label>
@@ -1062,6 +1086,14 @@
 
       <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+          <span style="font-size:12px;font-weight:800;color:var(--ink)">🧠 DeepSeek 后台记忆管家 & 总编开关（全自动落库 + 变更可一键撤销）</span>
+          <span style="font-size:11px;color:var(--muted)">未配置 DeepSeek Key 时自动静默降级不阻塞</span>
+        </div>
+        <div id="cfgDaemonFlagsBox" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:6px"></div>
+      </div>
+
+      <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
           <span style="font-size:12px;font-weight:800;color:var(--ink)">🛡️ 双 Agent 权限开关清单（随时手动勾选 · 改完点保存立即生效）</span>
           <span style="font-size:11px;color:var(--muted)">系统设置 / 删整本书 / 数据备份永久仅限管理员</span>
         </div>
@@ -1089,6 +1121,17 @@
       <div id="matrixList"></div>
       <div class="modal-footer">
         <button onclick="closeModal('matrixModal')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- AI Retention Diagnosis Modal -->
+  <div class="modal-backdrop" id="retentionModal" onclick="if(event.target===this) closeModal('retentionModal')">
+    <div class="modal" style="max-width:720px">
+      <h2><span id="retModalTitle">📊 DeepSeek 番茄实盘留存与包装诊断</span><button class="btn-sm" onclick="closeModal('retentionModal')">✕</button></h2>
+      <div id="retModalBody" style="font-size:13px;line-height:1.65"></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('retentionModal')">关闭</button>
       </div>
     </div>
   </div>
@@ -1138,6 +1181,11 @@
       foreshadows: [],
       timeline_events: [],
       chapters: [],
+      memory_summaries: [],
+      memory_change_logs: [],
+      compression_alerts: [],
+      metrics: [],
+      packaging_experiments: [],
       pacing: { emotion_curve: [], pacing_alerts: [], overdue_foreshadows: [] },
       activeChapterId: null,
       activeScenes: new Set(),
@@ -1262,6 +1310,11 @@
       state.foreshadows = detail.foreshadows || [];
       state.timeline_events = detail.timeline_events || [];
       state.chapters = detail.chapters || [];
+      state.memory_summaries = detail.memory_summaries || [];
+      state.memory_change_logs = detail.memory_change_logs || [];
+      state.compression_alerts = detail.compression_alerts || [];
+      state.metrics = detail.metrics || [];
+      state.packaging_experiments = detail.packaging_experiments || [];
       state.pacing = detail.pacing || { emotion_curve: [], pacing_alerts: [], overdue_foreshadows: [] };
       renderBookSidebar();
       renderPacingCurve();
@@ -1269,6 +1322,7 @@
       renderCharacters();
       renderForeshadows();
       renderTimelineEvents();
+      renderMemoryPanel();
       const targetCh = state.chapters.find(c => c.id === state.activeChapterId) || state.chapters[0] || null;
       if (targetCh) selectChapter(targetCh.id);
       else clearEditor();
@@ -1375,8 +1429,11 @@
       renderSceneBar();
       updateLiveWordCount();
       renderQualityReport(ch);
+      renderAiAuditBox(ch);
       renderDeepReview(ch);
       renderUsedMemes(ch);
+      const uBtn = document.getElementById('unreadyBtn');
+      if (uBtn) uBtn.style.display = ch.status === 'ready' ? 'inline-flex' : 'none';
       document.getElementById('edSummaryText').textContent = ch.summary ? `本章记忆摘要：${ch.summary}` : '本章记忆摘要：写完正文后自动提取并回写人物/伏笔';
       loadMemePreview();
     }
@@ -1418,8 +1475,43 @@
         banner.innerHTML = `⚠️ <strong>番茄质检门禁提示</strong>：${esc(q.issues.join(' ｜ '))}`;
       } else {
         banner.className = 'quality-banner qb-ok';
-        banner.textContent = '✅ 番茄手机端排版、字数、去 AI 味黑名单与章尾钩子检查全部通过！';
+        const hw = (q.hook_warnings && q.hook_warnings.length) ? `<div style="margin-top:4px;color:#92400E">💡 钩子去重提醒：${esc(q.hook_warnings.join('；'))}</div>` : '';
+        banner.innerHTML = '✅ 番茄手机端排版、字数、去 AI 味黑名单与章尾钩子检查全部通过！' + hw;
       }
+    }
+
+    function renderAiAuditBox(ch) {
+      const box = document.getElementById('edAiAuditBox');
+      if (!box) return;
+      const lines = [];
+      if (ch.publish_error) {
+        lines.push(`<div style="color:#B91C1C;font-weight:700">🚨 番茄发布失败（已重试 ${ch.publish_attempts || 1} 次）：${esc(ch.publish_error)}</div>`);
+      }
+      if (ch.locked_for_edit) {
+        lines.push(`<div style="color:#B45309;font-weight:700">🔒 修稿锁定中：发布 Agent 将自动跳过本章，修订完毕重新设为 ready 后自动解锁。</div>`);
+      }
+      const a = ch.ai_audit_json || {};
+      const items = [
+        ...(a.continuity_issues || []).map(x => `⚠️ 吃书/设定核对：${x}`),
+        ...(a.spoiler_risks || []).map(x => `🤫 剧透风险：${x}`),
+        ...(a.compliance_warnings || []).map(x => `🛡️ 合规预警：${x}`),
+        ...(a.ooc_notes || []).map(x => `🎭 人设 OOC：${x}`),
+      ];
+      if (items.length) {
+        lines.push(`<div style="font-weight:800;color:#9A3412;margin-bottom:2px">🤖 DeepSeek 总编语义审计：</div>` + items.map(t => `<div>${esc(t)}</div>`).join(''));
+      }
+      if (!lines.length) { box.style.display = 'none'; return; }
+      box.style.display = 'block';
+      box.innerHTML = lines.join('');
+    }
+
+    async function triggerUnreadyChapter() {
+      if (!state.activeChapterId) return;
+      try {
+        await api(`/api/chapters/${state.activeChapterId}/unready`, { method: 'POST' });
+        showToast('🔒 已退回 draft 并加修稿锁，发布 Agent 不会拉取本章');
+        await selectBook(state.book.id);
+      } catch (e) { showToast(e.message); }
     }
 
     function renderDeepReview(ch) {
@@ -1602,19 +1694,27 @@
           completed: '<span class="badge b-published">🏁 已完结</span>',
           dropped: '<span class="badge b-red">🛑 已弃坑</span>',
         };
-        box.innerHTML = items.map((b, idx) => `
+        box.innerHTML = items.map((b, idx) => {
+          const lm = b.latest_metrics;
+          const metricsLine = lm
+            ? `<div style="margin-top:4px;font-size:11px;color:#1E3A8A;background:#EFF6FF;padding:3px 7px;border-radius:6px;display:inline-block">📊 实盘(${esc(lm.record_date)})：在读 <strong>${lm.readers_active}</strong> · 书架 ${lm.shelf_count} · 3章完读 <strong>${lm.completion_ch3}%</strong> · 10章完读 <strong>${lm.completion_ch10}%</strong> · 日收 ¥${lm.daily_revenue}</div>`
+            : '';
+          return `
           <div class="matrix-card alert-${b.buffer_alert}">
             <img src="${b.cover_url ? `${b.cover_url}?v=${encodeURIComponent(b.updated_at||'')}` : ''}" style="width:46px;height:62px;border-radius:6px;object-fit:cover;border:1px solid var(--border);background:#EAE4D7" />
             <div style="flex:1;min-width:210px">
-              <div style="font-weight:800;font-size:13.5px;margin-bottom:3px">
-                #${idx + 1} ${esc(b.title)} ${alertBadge[b.buffer_alert] || ''}
+              <div style="font-weight:800;font-size:13.5px;margin-bottom:3px;display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+                <span>#${idx + 1} ${esc(b.title)}</span> ${alertBadge[b.buffer_alert] || ''}
                 ${b.outline_alert ? `<span class="badge b-yellow" title="${esc(b.outline_alert_msg)}">🟠 需补细纲(剩${b.chapters_outline})</span>` : ''}
+                ${b.publish_error_count ? `<span class="badge b-red">🚨 发布异常(${b.publish_error_count})</span>` : ''}
+                ${b.retention_badge ? `<span class="badge ${b.retention_badge.includes('提权') ? 'b-green' : 'b-yellow'}" title="${esc(b.retention_hint || '')}">${esc(b.retention_badge)}</span>` : ''}
               </div>
               <div style="font-size:11.5px;color:var(--muted);line-height:1.55">
                 ${esc(b.genre)} · 总字数 <strong>${b.total_words}</strong>（2万申签 ${b.milestone_pct_20k}% / 10万首秀 ${b.milestone_pct_100k}%）<br>
                 🟢 待发 <strong>${b.chapters_ready}</strong> 章（可撑 ${b.days_of_buffer} 天） · 📝 待写细纲 ${b.chapters_outline} 章 · ✅ 已发 ${b.chapters_published} 章
                 ${b.status === 'completed' ? ' · 🏁 本书已完结' : (b.next_unwritten_chapter_no ? ` · 下一待写：第${b.next_unwritten_chapter_no}章` : ' · ⚠️ 需续写细纲')}
               </div>
+              ${metricsLine}
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px">
               <label>P<input type="number" id="mxPrio_${b.id}" value="${b.priority}" min="1" max="10" style="width:48px;padding:3px 5px;margin-left:2px" title="优先级 1~10（越高越优先写）" /></label>
@@ -1627,11 +1727,36 @@
                 <option value="completed" ${b.status==='completed'?'selected':''}>🏁 已完结</option>
                 <option value="dropped" ${b.status==='dropped'?'selected':''}>🛑 已弃坑</option>
               </select>
+              <button class="btn-sm" onclick="openRetentionDiagnosis(${b.id}, '${esc(b.title)}')" title="DeepSeek 结合实盘留存与黄金三章给出调优处方">📊 诊断</button>
               <button class="btn-sm btn-soft" onclick="closeModal('matrixModal');loadBooks(${b.id})">编辑</button>
             </div>
-          </div>`).join('');
+          </div>`;
+        }).join('');
       }
       openModal('matrixModal');
+    }
+    async function openRetentionDiagnosis(bookId, bookTitle) {
+      document.getElementById('retModalTitle').textContent = `📊 《${bookTitle}》DeepSeek 实盘留存诊断`;
+      document.getElementById('retModalBody').innerHTML = '<div style="padding:20px;text-align:center;color:var(--muted)">⏳ DeepSeek 正在分析实盘留存曲线与黄金三章，请稍候...</div>';
+      openModal('retentionModal');
+      try {
+        const res = await api(`/api/books/${bookId}/retention-diagnosis`, { method: 'POST' });
+        const fixes = (res.golden_three_fixes || []).map(x => `<li>${esc(x)}</li>`).join('');
+        const props = (res.packaging_proposals || []).map((p, i) => `
+          <div class="mini-card" style="margin-top:6px">
+            <div style="font-weight:800">方案 ${i + 1}：${esc(p.title || '')} <span class="badge b-draft">${esc(p.angle || '')}</span></div>
+            <div style="margin-top:4px;color:var(--muted)">${esc(p.blurb || '')}</div>
+          </div>`).join('');
+        document.getElementById('retModalBody').innerHTML = `
+          <div style="padding:10px 12px;border-radius:10px;background:var(--indigo-soft);margin-bottom:10px">
+            <strong>综合结论：</strong><span class="badge b-ready">${esc(res.verdict || '')}</span>
+            <div style="margin-top:4px">${esc(res.diagnosis_summary || '')}</div>
+          </div>
+          ${fixes ? `<div style="font-weight:800;margin-bottom:4px">🛠️ 黄金三章可执行改稿处方：</div><ul style="padding-left:18px;margin-bottom:10px">${fixes}</ul>` : ''}
+          ${props ? `<div style="font-weight:800;margin-bottom:4px">🎨 番茄书名/简介 A/B 候选方案：</div>${props}` : ''}`;
+      } catch (e) {
+        document.getElementById('retModalBody').innerHTML = `<div style="color:#B91C1C;padding:12px">❌ ${esc(e.message)}</div>`;
+      }
     }
     async function saveMatrixBook(bookId) {
       await api(`/api/books/${bookId}`, {
@@ -1861,7 +1986,7 @@
     // ---------- Right Panel: Meme Bridge, World Planner, Characters, Foreshadows ----------
 
     function switchRightTab(tab) {
-      ['memes', 'world', 'chars', 'fs', 'tl'].forEach(t => {
+      ['memes', 'world', 'chars', 'fs', 'tl', 'mem'].forEach(t => {
         document.getElementById(`rtab-${t}`).classList.toggle('active', t === tab);
         document.getElementById(`rpane-${t}`).classList.toggle('active', t === tab);
       });
@@ -1985,20 +2110,89 @@
 
     function renderCharacters() {
       document.getElementById('charCount').textContent = state.characters.length;
+      const tierTag = { core: '<span class="badge b-ready">⭐核心</span>', supporting: '<span class="badge b-draft">配角</span>', archived: '<span class="badge b-outline">📦归档</span>' };
       document.getElementById('charsList').innerHTML = state.characters.length
-        ? state.characters.map(c => `
-            <div class="mini-card">
+        ? state.characters.map(c => {
+            const stPairs = Object.entries(c.stats_json || {}).map(([k, v]) => `<span class="meme-chip" style="font-size:10.5px">${esc(k)}: ${esc(typeof v === 'object' ? JSON.stringify(v) : String(v))}</span>`).join('');
+            const msHtml = (c.milestones || []).length ? `<div style="margin-top:3px;font-size:11px;color:#475569"><strong>恩怨/历程：</strong>${esc(c.milestones.join('；'))}</div>` : '';
+            const nextTier = c.tier === 'archived' ? 'supporting' : 'archived';
+            return `
+            <div class="mini-card" style="opacity:${c.tier === 'archived' ? '0.68' : '1'}">
               <div class="mini-card-head">
-                <span>${esc(c.name)} <span class="badge b-draft">${esc(c.role)}</span></span>
-                <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delChar(${c.id})">删</button>
+                <span>${esc(c.name)} ${tierTag[c.tier] || ''} <span class="badge b-outline">${esc(c.status || '活跃')}</span></span>
+                <div style="display:flex;gap:4px">
+                  <button class="btn-sm" style="padding:1px 6px" onclick="toggleCharTier(${c.id}, '${nextTier}')" title="切换归档/激活状态">${c.tier === 'archived' ? '解冻' : '归档'}</button>
+                  <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delChar(${c.id})">删</button>
+                </div>
               </div>
+              ${(c.aliases || []).length ? `<div style="font-size:11px;color:var(--muted)"><strong>外号：</strong>${esc(c.aliases.join(' / '))}${c.last_seen_chapter ? ` · 最近出场第${c.last_seen_chapter}章` : ''}</div>` : (c.last_seen_chapter ? `<div style="font-size:11px;color:var(--muted)">最近出场：第${c.last_seen_chapter}章</div>` : '')}
               ${c.realm_or_level ? `<div><strong>境界/身份：</strong>${esc(c.realm_or_level)}</div>` : ''}
               ${c.location ? `<div><strong>位置：</strong>${esc(c.location)}</div>` : ''}
               ${c.personality ? `<div><strong>性格：</strong>${esc(c.personality)}</div>` : ''}
               ${c.items_or_abilities ? `<div><strong>能力/道具：</strong>${esc(c.items_or_abilities)}</div>` : ''}
               ${c.relationships ? `<div><strong>关系：</strong>${esc(c.relationships)}</div>` : ''}
-            </div>`).join('')
+              ${stPairs ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${stPairs}</div>` : ''}
+              ${msHtml}
+            </div>`;
+          }).join('')
         : '<div style="font-size:12px;color:var(--muted)">暂无人物卡</div>';
+    }
+    async function toggleCharTier(charId, newTier) {
+      await api(`/api/characters/${charId}`, { method: 'PATCH', body: JSON.stringify({ tier: newTier }) });
+      await selectBook(state.book.id);
+      showToast(newTier === 'archived' ? '📦 已归档该角色（细纲提及时自动解冻）' : '✅ 已重新激活该角色');
+    }
+
+    function renderMemoryPanel() {
+      const sums = state.memory_summaries || [];
+      const logs = state.memory_change_logs || [];
+      const alerts = state.compression_alerts || [];
+      const cntEl = document.getElementById('memSumCount');
+      if (cntEl) cntEl.textContent = sums.length;
+      const alBox = document.getElementById('memCompressionAlerts');
+      if (alBox) {
+        alBox.innerHTML = alerts.map(a => `<div class="quality-banner qb-warn" style="margin:0 0 6px;padding:6px 8px;font-size:11px">${esc(a.message)}</div>`).join('');
+      }
+      const sumBox = document.getElementById('memSummariesList');
+      if (sumBox) {
+        sumBox.innerHTML = sums.length
+          ? sums.map(s => `
+              <div class="mini-card">
+                <div class="mini-card-head">
+                  <span><span class="badge ${s.scope === 'volume' ? 'b-published' : 'b-ready'}">${s.scope === 'volume' ? '卷终遗产' : 'Arc单元'}</span> 第${s.start_chapter}~${s.end_chapter}章</span>
+                </div>
+                <div style="font-size:11.5px;line-height:1.55">${esc(s.summary)}</div>
+              </div>`).join('')
+          : '<div style="font-size:11.5px;color:var(--muted)">写满 10 章后由 DeepSeek 记忆管家自动生成压缩摘要</div>';
+      }
+      const logBox = document.getElementById('memChangeLogsList');
+      if (logBox) {
+        logBox.innerHTML = logs.length
+          ? logs.map(l => `
+              <div class="mini-card" style="opacity:${l.reverted ? '0.55' : '1'}">
+                <div class="mini-card-head">
+                  <span style="font-size:11px;font-weight:700">#${l.id} 第${l.chapter_no}章 ${l.reverted ? '<span class="badge b-outline">已撤销</span>' : ''}</span>
+                  ${l.reverted ? '' : `<button class="btn-sm" style="padding:1px 6px" onclick="revertMemoryLog(${l.id})">↩️ 撤销</button>`}
+                </div>
+                <div style="font-size:11.5px">${esc(l.summary)}</div>
+                <div style="font-size:10.5px;color:var(--muted);margin-top:2px">${esc(l.created_at)}</div>
+              </div>`).join('')
+          : '<div style="font-size:11.5px;color:var(--muted)">暂无自动维护记录</div>';
+      }
+    }
+    async function revertMemoryLog(logId) {
+      if (!confirm('确认撤销这条 DeepSeek 自动记忆变更，恢复到变更前快照？')) return;
+      try {
+        const res = await api(`/api/books/${state.book.id}/memory-logs/${logId}/revert`, { method: 'POST' });
+        showToast(res.summary || '已撤销');
+        await selectBook(state.book.id);
+      } catch (e) { showToast(e.message); }
+    }
+    async function triggerMemoryBackfill() {
+      if (!state.book) return;
+      const res = await api(`/api/books/${state.book.id}/memory-backfill`, { method: 'POST' });
+      showToast(`✅ 回填完成：提升 ${res.promoted} 个核心角色，回填 ${res.backfilled} 个出场章号`);
+      await selectBook(state.book.id);
     }
     function openCharModal() {
       ['chName','chRealm','chLoc','chPers','chItems','chRel'].forEach(id => document.getElementById(id).value = '');
@@ -2189,11 +2383,23 @@
       document.getElementById('bmMaxWords').value = b.max_words_per_chapter || 0;
       document.getElementById('bmBlurb').value = b.blurb || '';
       document.getElementById('bmBible').value = b.story_bible || '';
+      if (document.getElementById('bmStyleAnchor')) document.getElementById('bmStyleAnchor').value = b.style_anchor || '';
       document.getElementById('bmEval').value = b.golden_three_eval || '';
       document.getElementById('bmAltTitles').innerHTML = (b.alt_titles || []).map(t =>
         `<button class="btn-sm" onclick="document.getElementById('bmTitle').value='${esc(t)}'">🔄 ${esc(t)}</button>`
       ).join('');
       openModal('bookModal');
+    }
+    async function extractStyleAnchor() {
+      if (!state.book) return;
+      const btn = document.getElementById('bmExtractAnchorBtn');
+      btn.disabled = true; btn.textContent = '⏳ 提炼中...';
+      try {
+        const res = await api(`/api/books/${state.book.id}/extract-style-anchor`, { method: 'POST' });
+        document.getElementById('bmStyleAnchor').value = res.style_anchor || '';
+        showToast('🧬 文风锚点已自动提炼并保存！');
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = '✨ AI 自动提炼锚点'; }
     }
     async function saveBookModal() {
       const b = state.book;
@@ -2215,6 +2421,7 @@
           max_words_per_chapter: parseInt(document.getElementById('bmMaxWords').value || '0', 10),
           blurb: document.getElementById('bmBlurb').value.trim(),
           story_bible: document.getElementById('bmBible').value.trim(),
+          style_anchor: document.getElementById('bmStyleAnchor') ? document.getElementById('bmStyleAnchor').value.trim() : '',
           golden_three_eval: document.getElementById('bmEval').value.trim(),
           cover_style: document.getElementById('bmCoverStyle').value,
         }),
@@ -2441,9 +2648,32 @@
         document.getElementById('cfgWriterHint').textContent = s.writer_api_key_configured ? `（已配置：${s.writer_api_key_masked}）` : '（未单独配置）';
         document.getElementById('cfgPubKey').value = '';
         document.getElementById('cfgPubHint').textContent = s.publisher_api_key_configured ? `（已配置：${s.publisher_api_key_masked}）` : '（未单独配置）';
+        renderSettingsDaemonFlags(s.deepseek_daemon_flags || {});
         renderSettingsPermissions(s.agent_permission_catalog || [], s.agent_permissions || {});
         openModal('settingsModal');
       } catch (e) { showToast(e.message); }
+    }
+    function renderSettingsDaemonFlags(flags) {
+      const box = document.getElementById('cfgDaemonFlagsBox');
+      if (!box) return;
+      const defs = [
+        { id: 'deepseek_auto_memory', label: '🧠 自动维护记忆库', desc: '入队 ready 后自动补账本/里程碑/退场归档（可撤销）' },
+        { id: 'deepseek_auto_compress', label: '📦 自动 10 章/卷金字塔压缩', desc: '每满 10 章或切卷自动生成压缩摘要入 L2' },
+        { id: 'deepseek_implicit_recall', label: '🔍 L3 隐式实体语义召回', desc: '细纲没点名但暗指老角色/伏笔时自动解冻（5s降级）' },
+        { id: 'deepseek_semantic_audit', label: '🛡️ 吃书/剧透/合规语义总编', desc: '检测死人复活、提前泄底、平台合规与人设 OOC' },
+        { id: 'deepseek_retention_advisor', label: '📊 AI 番茄实盘留存诊断', desc: '矩阵看板支持结合完读率一键生成改稿与书名处方' },
+      ];
+      box.innerHTML = defs.map(d => {
+        const checked = flags[d.id] !== undefined ? !!flags[d.id] : true;
+        return `
+          <label style="display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border-radius:8px;background:#fff;border:1px solid var(--border);cursor:pointer">
+            <input type="checkbox" class="cfg-daemon-cb" data-flag-id="${esc(d.id)}" ${checked ? 'checked' : ''} style="width:auto;margin-top:2px" />
+            <span style="flex:1;line-height:1.4">
+              <span style="font-size:12px;font-weight:700;color:var(--ink)">${d.label}</span>
+              <span style="display:block;font-size:10.5px;color:var(--muted)">${d.desc}</span>
+            </span>
+          </label>`;
+      }).join('');
     }
     function renderSettingsPermissions(catalog, perms) {
       const box = document.getElementById('cfgPermMatrixBox');
@@ -2478,6 +2708,10 @@
       document.querySelectorAll('.cfg-perm-cb').forEach(cb => {
         agentPerms[cb.getAttribute('data-perm-id')] = !!cb.checked;
       });
+      const daemonFlags = {};
+      document.querySelectorAll('.cfg-daemon-cb').forEach(cb => {
+        daemonFlags[cb.getAttribute('data-flag-id')] = !!cb.checked;
+      });
       const payload = {
         llm_base_url: document.getElementById('cfgBaseUrl').value.trim(),
         llm_outline_model: document.getElementById('cfgOutlineModel').value.trim(),
@@ -2486,6 +2720,7 @@
         author_name: document.getElementById('cfgAuthor').value.trim(),
         public_domain: document.getElementById('cfgDomain').value.trim(),
         agent_permissions: agentPerms,
+        deepseek_daemon_flags: daemonFlags,
       };
       const k1 = document.getElementById('cfgLlmKey').value.trim(); if (k1) payload.llm_api_key = k1;
       const k2 = document.getElementById('cfgMemeKey').value.trim(); if (k2) payload.meme_kb_api_key = k2;

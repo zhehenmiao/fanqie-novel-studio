@@ -11,19 +11,21 @@ Tables:
 """
 
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.config import DEFAULT_SKILL_PRESETS, now_iso, settings, shanghai_today
 
 
 @contextmanager
 def get_conn(db_path: Optional[str] = None):
-    conn = sqlite3.connect(db_path or settings.DB_PATH)
+    conn = sqlite3.connect(db_path or settings.DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=10000;")
     conn.execute("PRAGMA foreign_keys=ON;")
     try:
         yield conn
@@ -200,6 +202,64 @@ def init_db(db_path: Optional[str] = None) -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS memory_summaries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id INTEGER NOT NULL,
+                scope TEXT NOT NULL DEFAULT 'arc',
+                volume_no INTEGER NOT NULL DEFAULT 1,
+                start_chapter INTEGER NOT NULL,
+                end_chapter INTEGER NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                key_changes_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(book_id, scope, start_chapter, end_chapter),
+                FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_change_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id INTEGER NOT NULL,
+                chapter_id INTEGER NOT NULL DEFAULT 0,
+                chapter_no INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'deepseek_auto',
+                summary TEXT NOT NULL DEFAULT '',
+                before_json TEXT NOT NULL DEFAULT '{}',
+                after_json TEXT NOT NULL DEFAULT '{}',
+                reverted INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS book_metrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id INTEGER NOT NULL,
+                record_date TEXT NOT NULL,
+                readers_active INTEGER NOT NULL DEFAULT 0,
+                shelf_count INTEGER NOT NULL DEFAULT 0,
+                completion_ch1 REAL NOT NULL DEFAULT 0,
+                completion_ch3 REAL NOT NULL DEFAULT 0,
+                completion_ch10 REAL NOT NULL DEFAULT 0,
+                daily_revenue REAL NOT NULL DEFAULT 0,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(book_id, record_date),
+                FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS packaging_experiments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id INTEGER NOT NULL,
+                changed_at TEXT NOT NULL,
+                title_used TEXT NOT NULL DEFAULT '',
+                cover_style TEXT NOT NULL DEFAULT '',
+                blurb_version TEXT NOT NULL DEFAULT '',
+                ctr_note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+            );
+
             CREATE INDEX IF NOT EXISTS idx_chars_book ON characters(book_id);
             CREATE INDEX IF NOT EXISTS idx_foreshadows_book ON foreshadows(book_id, status);
             CREATE INDEX IF NOT EXISTS idx_timeline_book ON timeline_events(book_id, chapter_no);
@@ -208,6 +268,10 @@ def init_db(db_path: Optional[str] = None) -> None:
             CREATE INDEX IF NOT EXISTS idx_chapters_book ON chapters(book_id, chapter_no);
             CREATE INDEX IF NOT EXISTS idx_chapters_status ON chapters(status, id DESC);
             CREATE INDEX IF NOT EXISTS idx_revisions_chapter ON chapter_revisions(chapter_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_mem_summaries_book ON memory_summaries(book_id, scope, start_chapter);
+            CREATE INDEX IF NOT EXISTS idx_mem_logs_book ON memory_change_logs(book_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_book_metrics_book ON book_metrics(book_id, record_date DESC);
+            CREATE INDEX IF NOT EXISTS idx_packaging_book ON packaging_experiments(book_id, id DESC);
             """
         )
 
@@ -219,6 +283,16 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE chapters ADD COLUMN emotion_score INTEGER NOT NULL DEFAULT 0")
         if "emotion_note" not in ch_cols:
             conn.execute("ALTER TABLE chapters ADD COLUMN emotion_note TEXT NOT NULL DEFAULT ''")
+        if "locked_for_edit" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN locked_for_edit INTEGER NOT NULL DEFAULT 0")
+        if "publish_error" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN publish_error TEXT NOT NULL DEFAULT ''")
+        if "publish_attempts" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN publish_attempts INTEGER NOT NULL DEFAULT 0")
+        if "ai_audit_json" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN ai_audit_json TEXT NOT NULL DEFAULT '{}'")
+        if "memory_synced_hash" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN memory_synced_hash TEXT NOT NULL DEFAULT ''")
 
         bk_cols = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
         if "priority" not in bk_cols:
@@ -235,6 +309,29 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE books ADD COLUMN max_words_per_chapter INTEGER NOT NULL DEFAULT 0")
         if "extra_skill_ids" not in bk_cols:
             conn.execute("ALTER TABLE books ADD COLUMN extra_skill_ids TEXT NOT NULL DEFAULT '[]'")
+        if "style_anchor" not in bk_cols:
+            conn.execute("ALTER TABLE books ADD COLUMN style_anchor TEXT NOT NULL DEFAULT ''")
+
+        char_cols = {r[1] for r in conn.execute("PRAGMA table_info(characters)").fetchall()}
+        added_char_tier = "tier" not in char_cols
+        added_char_last_seen = "last_seen_chapter" not in char_cols
+        if added_char_tier:
+            conn.execute("ALTER TABLE characters ADD COLUMN tier TEXT NOT NULL DEFAULT 'supporting'")
+        if "aliases" not in char_cols:
+            conn.execute("ALTER TABLE characters ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]'")
+        if "stats_json" not in char_cols:
+            conn.execute("ALTER TABLE characters ADD COLUMN stats_json TEXT NOT NULL DEFAULT '{}'")
+        if "milestones" not in char_cols:
+            conn.execute("ALTER TABLE characters ADD COLUMN milestones TEXT NOT NULL DEFAULT '[]'")
+        if added_char_last_seen:
+            conn.execute("ALTER TABLE characters ADD COLUMN last_seen_chapter INTEGER NOT NULL DEFAULT 0")
+
+        if added_char_tier or added_char_last_seen:
+            _backfill_characters_in_conn(conn, promote_core=added_char_tier, scan_chapters=added_char_last_seen)
+
+        fac_cols = {r[1] for r in conn.execute("PRAGMA table_info(factions)").fetchall()}
+        if "status" not in fac_cols:
+            conn.execute("ALTER TABLE factions ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
 
         sk_cols = {r[1] for r in conn.execute("PRAGMA table_info(skill_presets)").fetchall()}
         if "genres" not in sk_cols:
@@ -432,6 +529,7 @@ def _book_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["min_buffer_chapters"] = int(d.get("min_buffer_chapters") or 6)
     d["min_words_per_chapter"] = int(d.get("min_words_per_chapter") or 0)
     d["max_words_per_chapter"] = int(d.get("max_words_per_chapter") or 0)
+    d["style_anchor"] = str(d.get("style_anchor") or "")
     return d
 
 
@@ -444,10 +542,10 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
             INSERT INTO books (
                 title, alt_titles, mode, genre, skill_preset_id, extra_skill_ids, meme_intensity,
                 meme_cooldown_chapters, target_words_per_chapter, min_words_per_chapter, max_words_per_chapter,
-                blurb, tags, premise, story_bible, golden_three_eval, cover_url, cover_style,
+                blurb, tags, premise, story_bible, style_anchor, golden_three_eval, cover_url, cover_style,
                 status, priority, daily_target_chapters, min_buffer_chapters, paused,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(data.get("title") or "未命名新作").strip()[:60],
@@ -465,6 +563,7 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
                 json.dumps(data.get("tags") or [], ensure_ascii=False),
                 str(data.get("premise") or "").strip(),
                 str(data.get("story_bible") or "").strip(),
+                str(data.get("style_anchor") or "").strip()[:1200],
                 str(data.get("golden_three_eval") or "").strip(),
                 str(data.get("cover_url") or "").strip(),
                 str(data.get("cover_style") or "urban_neon"),
@@ -547,7 +646,7 @@ def update_book(book_id: int, patch: Dict[str, Any], db_path: Optional[str] = No
     allowed = {
         "title", "alt_titles", "mode", "genre", "skill_preset_id", "extra_skill_ids", "meme_intensity",
         "meme_cooldown_chapters", "target_words_per_chapter", "min_words_per_chapter", "max_words_per_chapter",
-        "blurb", "tags", "premise", "story_bible", "golden_three_eval", "cover_url", "cover_style", "status",
+        "blurb", "tags", "premise", "story_bible", "style_anchor", "golden_three_eval", "cover_url", "cover_style", "status",
         "priority", "daily_target_chapters", "min_buffer_chapters", "paused",
     }
     sets: List[str] = []
@@ -576,27 +675,275 @@ def delete_book(book_id: int, db_path: Optional[str] = None) -> bool:
         return conn.execute("DELETE FROM books WHERE id = ?", (book_id,)).rowcount > 0
 
 
-# ---------- Characters CRUD ----------
+# ---------- Characters CRUD & V3 State Ledger Helpers ----------
+
+VALID_CHAR_TIERS = {"core", "supporting", "archived"}
+INACTIVE_STATUS_KEYWORDS = ("dead", "jailed", "retired", "dormant", "已死", "阵亡", "身亡", "死牢", "关押", "被囚", "囚禁", "退场", "隐匿", "失势", "流放")
+
+
+def _is_core_role(role: str) -> bool:
+    r = str(role or "").strip().lower()
+    return any(k in r for k in ("主角", "男主", "女主", "核心", "protagonist", "main"))
+
+
+def is_inactive_char_status(status: str) -> bool:
+    s = str(status or "").strip().lower()
+    if not s or s in ("active", "活跃", "正常"):
+        return False
+    return any(k in s for k in INACTIVE_STATUS_KEYWORDS)
+
+
+def normalize_char_tier(tier: Optional[str], role: str = "") -> str:
+    t = str(tier or "").strip().lower()
+    if t in VALID_CHAR_TIERS:
+        return t
+    return "core" if _is_core_role(role) else "supporting"
+
+
+def _character_row(row: sqlite3.Row) -> Dict[str, Any]:
+    d = dict(row)
+    d["tier"] = str(d.get("tier") or ("core" if _is_core_role(d.get("role", "")) else "supporting"))
+    d["aliases"] = _json_loads(d.get("aliases"), [])
+    if not isinstance(d["aliases"], list):
+        d["aliases"] = []
+    d["stats_json"] = _json_loads(d.get("stats_json"), {})
+    if not isinstance(d["stats_json"], dict):
+        d["stats_json"] = {}
+    d["milestones"] = _json_loads(d.get("milestones"), [])
+    if not isinstance(d["milestones"], list):
+        d["milestones"] = []
+    d["last_seen_chapter"] = int(d.get("last_seen_chapter") or 0)
+    return d
+
+
+def merge_stats_json(existing: Dict[str, Any], patch: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Shallow-merge structured hard stats; null deletes a consumed key. Returns (merged_stats, diff_list)."""
+    merged = dict(existing or {})
+    diffs: List[Dict[str, Any]] = []
+    if not isinstance(patch, dict):
+        return merged, diffs
+    for k, v in patch.items():
+        key = str(k).strip()[:60]
+        if not key:
+            continue
+        old_val = merged.get(key)
+        if v is None:
+            if key in merged:
+                del merged[key]
+                diffs.append({"key": key, "old": old_val, "new": None, "action": "removed"})
+            continue
+        if old_val != v:
+            entry: Dict[str, Any] = {"key": key, "old": old_val, "new": v, "action": "updated" if key in merged else "added"}
+            if isinstance(old_val, (int, float)) and isinstance(v, (int, float)) and not isinstance(old_val, bool) and not isinstance(v, bool):
+                entry["delta"] = round(v - old_val, 4)
+            diffs.append(entry)
+        merged[key] = v
+    return merged, diffs
+
+
+def merge_milestones(existing: List[str], additions: List[str], chapter_no: int = 0, max_items: int = 5) -> List[str]:
+    """Append concise milestones deduplicated by chapter prefix or normalized content, keeping latest max_items."""
+    out: List[str] = [str(x).strip()[:60] for x in (existing or []) if str(x).strip()]
+    for raw in (additions or []):
+        item = str(raw or "").strip()[:60]
+        if not item:
+            continue
+        if chapter_no > 0 and not re.match(r"^第\d+章", item):
+            item = f"第{chapter_no}章：{item}"[:60]
+        ch_m = re.match(r"^(第\d+章)[：:\s]*(.*)$", item)
+        if ch_m:
+            prefix = ch_m.group(1)
+            out = [x for x in out if not (x.startswith(prefix) and (x == item or ch_m.group(2)[:8] in x))]
+        elif item in out:
+            continue
+        out.append(item)
+    return out[-max_items:]
+
+
+def _backfill_characters_in_conn(conn: sqlite3.Connection, promote_core: bool = True, scan_chapters: bool = True) -> Dict[str, int]:
+    """Cold-start migration helper: promotes protagonists to tier='core' & backfills last_seen_chapter from written chapters."""
+    promoted = 0
+    backfilled = 0
+    rows = conn.execute("SELECT id, book_id, name, role, tier, aliases, last_seen_chapter FROM characters").fetchall()
+    if not rows:
+        return {"promoted": 0, "backfilled": 0}
+    books_chapters: Dict[int, List[Tuple[int, str]]] = {}
+    if scan_chapters:
+        ch_rows = conn.execute(
+            "SELECT book_id, chapter_no, content, summary FROM chapters WHERE content != '' OR summary != '' ORDER BY chapter_no DESC"
+        ).fetchall()
+        for cr in ch_rows:
+            books_chapters.setdefault(int(cr["book_id"]), []).append(
+                (int(cr["chapter_no"]), f"{cr['content'] or ''}\n{cr['summary'] or ''}")
+            )
+    for r in rows:
+        cid = int(r["id"])
+        bid = int(r["book_id"])
+        new_tier = r["tier"]
+        new_last = int(r["last_seen_chapter"] or 0)
+        changed = False
+        if promote_core and r["tier"] == "supporting" and _is_core_role(r["role"]):
+            new_tier = "core"
+            promoted += 1
+            changed = True
+        if scan_chapters and new_last == 0:
+            ch_list = books_chapters.get(bid) or []
+            if ch_list:
+                aliases = _json_loads(r["aliases"], [])
+                names = [str(r["name"] or "").strip()] + [str(a).strip() for a in aliases if len(str(a).strip()) >= 2]
+                names = [n for n in names if len(n) >= 2]
+                found_no = 0
+                for ch_no, text in ch_list:
+                    if any(n in text for n in names):
+                        found_no = ch_no
+                        break
+                if found_no == 0:
+                    found_no = ch_list[0][0] if new_tier == "core" else ch_list[-1][0]
+                new_last = found_no
+                backfilled += 1
+                changed = True
+        if changed:
+            conn.execute(
+                "UPDATE characters SET tier = ?, last_seen_chapter = ? WHERE id = ?",
+                (new_tier, new_last, cid),
+            )
+    return {"promoted": promoted, "backfilled": backfilled}
+
+
+def backfill_book_character_memory(book_id: Optional[int] = None, db_path: Optional[str] = None) -> Dict[str, int]:
+    """Public helper to backfill tier & last_seen_chapter for existing books (idempotent)."""
+    with get_conn(db_path) as conn:
+        if book_id is None:
+            return _backfill_characters_in_conn(conn, promote_core=True, scan_chapters=True)
+        rows = conn.execute(
+            "SELECT id, name, role, tier, aliases, last_seen_chapter FROM characters WHERE book_id = ?",
+            (book_id,),
+        ).fetchall()
+        ch_rows = conn.execute(
+            "SELECT chapter_no, content, summary FROM chapters WHERE book_id = ? AND (content != '' OR summary != '') ORDER BY chapter_no DESC",
+            (book_id,),
+        ).fetchall()
+        ch_list = [(int(cr["chapter_no"]), f"{cr['content'] or ''}\n{cr['summary'] or ''}") for cr in ch_rows]
+        promoted, backfilled = 0, 0
+        for r in rows:
+            new_tier = r["tier"]
+            new_last = int(r["last_seen_chapter"] or 0)
+            changed = False
+            if new_tier == "supporting" and _is_core_role(r["role"]):
+                new_tier = "core"
+                promoted += 1
+                changed = True
+            if new_last == 0 and ch_list:
+                aliases = _json_loads(r["aliases"], [])
+                names = [str(r["name"] or "").strip()] + [str(a).strip() for a in aliases if len(str(a).strip()) >= 2]
+                names = [n for n in names if len(n) >= 2]
+                found_no = 0
+                for ch_no, text in ch_list:
+                    if any(n in text for n in names):
+                        found_no = ch_no
+                        break
+                if found_no == 0:
+                    found_no = ch_list[0][0] if new_tier == "core" else ch_list[-1][0]
+                new_last = found_no
+                backfilled += 1
+                changed = True
+            if changed:
+                conn.execute("UPDATE characters SET tier = ?, last_seen_chapter = ? WHERE id = ?", (new_tier, new_last, r["id"]))
+        return {"promoted": promoted, "backfilled": backfilled}
 
 
 def list_characters(book_id: int, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
     with get_conn(db_path) as conn:
         rows = conn.execute(
-            "SELECT * FROM characters WHERE book_id = ? ORDER BY CASE role WHEN '主角' THEN 0 WHEN '女主' THEN 1 WHEN '重要配角' THEN 2 WHEN '反派' THEN 3 ELSE 4 END, id ASC",
+            """
+            SELECT * FROM characters WHERE book_id = ?
+            ORDER BY CASE tier WHEN 'core' THEN 0 WHEN 'supporting' THEN 1 ELSE 2 END,
+                     CASE role WHEN '主角' THEN 0 WHEN '女主' THEN 1 WHEN '重要配角' THEN 2 WHEN '反派' THEN 3 ELSE 4 END,
+                     id ASC
+            """,
             (book_id,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [_character_row(r) for r in rows]
 
 
-def upsert_character(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
+def get_character(char_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM characters WHERE id = ?", (char_id,)).fetchone()
+        return _character_row(row) if row else None
+
+
+def find_character_by_name_or_alias(book_id: int, query_name: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Find an existing character by exact name or any alias (prevents duplicate clone creation)."""
+    q = str(query_name or "").strip()
+    if not q:
+        return None
+    chars = list_characters(book_id, db_path=db_path)
+    for c in chars:
+        if c["name"].strip() == q:
+            return c
+    for c in chars:
+        for a in (c.get("aliases") or []):
+            if str(a).strip() == q:
+                return c
+    return None
+
+
+def upsert_character_with_diff(
+    book_id: int,
+    data: Dict[str, Any],
+    chapter_no: int = 0,
+    db_path: Optional[str] = None,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Upsert character (matching by name OR alias), merging aliases/stats_patch/milestones & tracking last_seen_chapter."""
     name = str(data.get("name") or "").strip()[:40]
     ts = now_iso()
+    stats_diffs: List[Dict[str, Any]] = []
     with get_conn(db_path) as conn:
-        existing = conn.execute(
+        existing_row = conn.execute(
             "SELECT * FROM characters WHERE book_id = ? AND name = ?",
             (book_id, name),
         ).fetchone()
-        if existing:
+        if not existing_row and name:
+            all_rows = conn.execute("SELECT * FROM characters WHERE book_id = ?", (book_id,)).fetchall()
+            for r in all_rows:
+                al = _json_loads(r["aliases"], [])
+                if isinstance(al, list) and any(str(a).strip() == name for a in al):
+                    existing_row = r
+                    break
+
+        if existing_row:
+            ex = _character_row(existing_row)
+            new_aliases = list(ex["aliases"])
+            incoming_aliases = data.get("aliases")
+            if isinstance(incoming_aliases, list):
+                for a in incoming_aliases:
+                    s = str(a or "").strip()[:30]
+                    if s and s != ex["name"] and s not in new_aliases:
+                        new_aliases.append(s)
+            if name and name != ex["name"] and name not in new_aliases:
+                new_aliases.append(name)
+
+            merged_stats = dict(ex["stats_json"])
+            if isinstance(data.get("stats_json"), dict):
+                merged_stats, d1 = merge_stats_json(merged_stats, data["stats_json"])
+                stats_diffs.extend(d1)
+            if isinstance(data.get("stats_patch"), dict):
+                merged_stats, d2 = merge_stats_json(merged_stats, data["stats_patch"])
+                stats_diffs.extend(d2)
+
+            new_milestones = list(ex["milestones"])
+            if isinstance(data.get("milestones"), list):
+                new_milestones = merge_milestones([], data["milestones"], chapter_no=0)
+            if isinstance(data.get("milestones_add"), list) and data["milestones_add"]:
+                new_milestones = merge_milestones(new_milestones, data["milestones_add"], chapter_no=chapter_no)
+            elif isinstance(data.get("milestone"), str) and data["milestone"].strip():
+                new_milestones = merge_milestones(new_milestones, [data["milestone"]], chapter_no=chapter_no)
+
+            tier_in = str(data.get("tier") or "").strip().lower()
+            final_tier = tier_in if tier_in in VALID_CHAR_TIERS else ex["tier"]
+            in_last_seen = int(data.get("last_seen_chapter") or 0)
+            final_last_seen = max(ex["last_seen_chapter"], in_last_seen, chapter_no)
+
             conn.execute(
                 """
                 UPDATE characters
@@ -609,6 +956,11 @@ def upsert_character(book_id: int, data: Dict[str, Any], db_path: Optional[str] 
                     items_or_abilities = CASE WHEN ? != '' THEN ? ELSE items_or_abilities END,
                     status = CASE WHEN ? != '' THEN ? ELSE status END,
                     notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+                    tier = ?,
+                    aliases = ?,
+                    stats_json = ?,
+                    milestones = ?,
+                    last_seen_chapter = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -622,24 +974,47 @@ def upsert_character(book_id: int, data: Dict[str, Any], db_path: Optional[str] 
                     str(data.get("items_or_abilities") or ""), str(data.get("items_or_abilities") or ""),
                     str(data.get("status") or ""), str(data.get("status") or ""),
                     str(data.get("notes") or ""), str(data.get("notes") or ""),
+                    final_tier,
+                    json.dumps(new_aliases[:10], ensure_ascii=False),
+                    json.dumps(merged_stats, ensure_ascii=False),
+                    json.dumps(new_milestones, ensure_ascii=False),
+                    final_last_seen,
                     ts,
-                    existing["id"],
+                    existing_row["id"],
                 ),
             )
-            row = conn.execute("SELECT * FROM characters WHERE id = ?", (existing["id"],)).fetchone()
-            return dict(row)
+            row = conn.execute("SELECT * FROM characters WHERE id = ?", (existing_row["id"],)).fetchone()
+            return _character_row(row), stats_diffs
+
+        role_val = str(data.get("role") or "配角")
+        tier_val = normalize_char_tier(data.get("tier"), role_val)
+        aliases_val = [str(a).strip()[:30] for a in (data.get("aliases") or []) if str(a).strip() and str(a).strip() != name][:10]
+        stats_init: Dict[str, Any] = {}
+        if isinstance(data.get("stats_json"), dict):
+            stats_init, d1 = merge_stats_json({}, data["stats_json"])
+            stats_diffs.extend(d1)
+        if isinstance(data.get("stats_patch"), dict):
+            stats_init, d2 = merge_stats_json(stats_init, data["stats_patch"])
+            stats_diffs.extend(d2)
+        milestones_init = merge_milestones(
+            data.get("milestones") if isinstance(data.get("milestones"), list) else [],
+            data.get("milestones_add") if isinstance(data.get("milestones_add"), list) else ([data["milestone"]] if isinstance(data.get("milestone"), str) and data["milestone"].strip() else []),
+            chapter_no=chapter_no,
+        )
+        last_seen_val = max(int(data.get("last_seen_chapter") or 0), chapter_no)
 
         cur = conn.execute(
             """
             INSERT INTO characters (
                 book_id, name, role, personality, appearance, realm_or_level,
-                location, relationships, items_or_abilities, status, notes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                location, relationships, items_or_abilities, status, notes,
+                tier, aliases, stats_json, milestones, last_seen_chapter, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 book_id,
                 name,
-                str(data.get("role") or "配角"),
+                role_val,
                 str(data.get("personality") or ""),
                 str(data.get("appearance") or ""),
                 str(data.get("realm_or_level") or ""),
@@ -648,33 +1023,74 @@ def upsert_character(book_id: int, data: Dict[str, Any], db_path: Optional[str] 
                 str(data.get("items_or_abilities") or ""),
                 str(data.get("status") or "活跃"),
                 str(data.get("notes") or ""),
+                tier_val,
+                json.dumps(aliases_val, ensure_ascii=False),
+                json.dumps(stats_init, ensure_ascii=False),
+                json.dumps(milestones_init, ensure_ascii=False),
+                last_seen_val,
                 ts,
                 ts,
             ),
         )
         row = conn.execute("SELECT * FROM characters WHERE id = ?", (cur.lastrowid,)).fetchone()
-        return dict(row)
+        return _character_row(row), stats_diffs
+
+
+def upsert_character(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None, chapter_no: int = 0) -> Dict[str, Any]:
+    char, _ = upsert_character_with_diff(book_id, data, chapter_no=chapter_no, db_path=db_path)
+    return char
 
 
 def update_character(char_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    allowed = {
+    existing = get_character(char_id, db_path=db_path)
+    if not existing:
+        return None
+    str_allowed = {
         "name", "role", "personality", "appearance", "realm_or_level",
         "location", "relationships", "items_or_abilities", "status", "notes",
     }
     sets, vals = [], []
     for k, v in patch.items():
-        if k in allowed and v is not None:
+        if k in str_allowed and v is not None:
             sets.append(f"{k} = ?")
             vals.append(str(v).strip())
+    if patch.get("tier") is not None:
+        t = str(patch["tier"]).strip().lower()
+        if t in VALID_CHAR_TIERS:
+            sets.append("tier = ?")
+            vals.append(t)
+    if patch.get("aliases") is not None and isinstance(patch["aliases"], list):
+        clean_al = [str(a).strip()[:30] for a in patch["aliases"] if str(a).strip()][:10]
+        sets.append("aliases = ?")
+        vals.append(json.dumps(clean_al, ensure_ascii=False))
+    if patch.get("stats_json") is not None and isinstance(patch["stats_json"], dict):
+        sets.append("stats_json = ?")
+        vals.append(json.dumps(patch["stats_json"], ensure_ascii=False))
+    elif patch.get("stats_patch") is not None and isinstance(patch["stats_patch"], dict):
+        merged, _ = merge_stats_json(existing.get("stats_json") or {}, patch["stats_patch"])
+        sets.append("stats_json = ?")
+        vals.append(json.dumps(merged, ensure_ascii=False))
+    if patch.get("milestones") is not None and isinstance(patch["milestones"], list):
+        clean_ms = [str(m).strip()[:60] for m in patch["milestones"] if str(m).strip()][-5:]
+        sets.append("milestones = ?")
+        vals.append(json.dumps(clean_ms, ensure_ascii=False))
+    elif patch.get("milestones_add") is not None and isinstance(patch["milestones_add"], list):
+        merged_ms = merge_milestones(existing.get("milestones") or [], patch["milestones_add"])
+        sets.append("milestones = ?")
+        vals.append(json.dumps(merged_ms, ensure_ascii=False))
+    if patch.get("last_seen_chapter") is not None:
+        sets.append("last_seen_chapter = ?")
+        vals.append(max(0, int(patch["last_seen_chapter"])))
+
     if not sets:
-        return None
+        return existing
     sets.append("updated_at = ?")
     vals.append(now_iso())
     vals.append(char_id)
     with get_conn(db_path) as conn:
         conn.execute(f"UPDATE characters SET {', '.join(sets)} WHERE id = ?", vals)
         row = conn.execute("SELECT * FROM characters WHERE id = ?", (char_id,)).fetchone()
-        return dict(row) if row else None
+        return _character_row(row) if row else None
 
 
 def delete_character(char_id: int, db_path: Optional[str] = None) -> bool:
@@ -888,6 +1304,9 @@ def list_factions(book_id: int, db_path: Optional[str] = None) -> List[Dict[str,
 def upsert_faction(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     name = str(data.get("name") or "").strip()[:60]
     ts = now_iso()
+    fac_status = str(data.get("status") or "").strip().lower()
+    if fac_status not in ("active", "dormant", "dissolved"):
+        fac_status = ""
     with get_conn(db_path) as conn:
         existing = conn.execute(
             "SELECT * FROM factions WHERE book_id = ? AND name = ?",
@@ -902,6 +1321,7 @@ def upsert_faction(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                     territory = CASE WHEN ? != '' THEN ? ELSE territory END,
                     resources = CASE WHEN ? != '' THEN ? ELSE resources END,
                     relation = CASE WHEN ? != '' THEN ? ELSE relation END,
+                    status = CASE WHEN ? != '' THEN ? ELSE status END,
                     notes = CASE WHEN ? != '' THEN ? ELSE notes END,
                     updated_at = ?
                 WHERE id = ?
@@ -912,6 +1332,7 @@ def upsert_faction(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                     str(data.get("territory") or ""), str(data.get("territory") or ""),
                     str(data.get("resources") or ""), str(data.get("resources") or ""),
                     str(data.get("relation") or ""), str(data.get("relation") or ""),
+                    fac_status, fac_status,
                     str(data.get("notes") or ""), str(data.get("notes") or ""),
                     ts,
                     existing["id"],
@@ -923,8 +1344,8 @@ def upsert_faction(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
         cur = conn.execute(
             """
             INSERT INTO factions (
-                book_id, name, kind, leaders, territory, resources, relation, notes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                book_id, name, kind, leaders, territory, resources, relation, status, notes, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 book_id,
@@ -934,6 +1355,7 @@ def upsert_faction(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                 str(data.get("territory") or "").strip()[:160],
                 str(data.get("resources") or "").strip()[:200],
                 str(data.get("relation") or "中立").strip()[:40],
+                fac_status or "active",
                 str(data.get("notes") or "").strip()[:400],
                 ts,
                 ts,
@@ -944,12 +1366,15 @@ def upsert_faction(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
 
 
 def update_faction(faction_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    allowed = {"name", "kind", "leaders", "territory", "resources", "relation", "notes"}
+    allowed = {"name", "kind", "leaders", "territory", "resources", "relation", "status", "notes"}
     sets, vals = [], []
     for k, v in patch.items():
         if k in allowed and v is not None:
+            val = str(v).strip()
+            if k == "status" and val.lower() not in ("active", "dormant", "dissolved"):
+                continue
             sets.append(f"{k} = ?")
-            vals.append(str(v).strip())
+            vals.append(val.lower() if k == "status" else val)
     if not sets:
         return None
     sets.append("updated_at = ?")
@@ -1072,6 +1497,11 @@ def _chapter_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["state_diff"] = _json_loads(d.get("state_diff"), {})
     d["quality_report"] = _json_loads(d.get("quality_report"), {})
     d["deep_review"] = _json_loads(d.get("deep_review"), {})
+    d["ai_audit_json"] = _json_loads(d.get("ai_audit_json"), {})
+    d["locked_for_edit"] = bool(d.get("locked_for_edit", 0))
+    d["publish_error"] = str(d.get("publish_error") or "")
+    d["publish_attempts"] = int(d.get("publish_attempts") or 0)
+    d["memory_synced_hash"] = str(d.get("memory_synced_hash") or "")
     return d
 
 
@@ -1178,17 +1608,23 @@ def update_chapter(chapter_id: int, patch: Dict[str, Any], db_path: Optional[str
     allowed = {
         "volume_no", "volume_title", "chapter_no", "title", "scene_tags",
         "outline", "hook_plan", "content", "summary", "used_meme_terms",
-        "state_diff", "quality_report", "deep_review", "status", "published_at", "published_url",
+        "state_diff", "quality_report", "deep_review", "ai_audit_json",
+        "status", "published_at", "published_url",
         "emotion_score", "emotion_note",
+        "locked_for_edit", "publish_error", "publish_attempts", "memory_synced_hash",
     }
     sets, vals = [], []
     for k, v in patch.items():
         if k not in allowed or v is None:
             continue
-        if k in ("scene_tags", "used_meme_terms", "state_diff", "quality_report", "deep_review"):
+        if k in ("scene_tags", "used_meme_terms", "state_diff", "quality_report", "deep_review", "ai_audit_json"):
             v = json.dumps(v, ensure_ascii=False)
         elif k == "emotion_score":
             v = max(-5, min(5, int(v)))
+        elif k == "locked_for_edit":
+            v = 1 if v else 0
+        elif k == "publish_attempts":
+            v = max(0, int(v))
         sets.append(f"{k} = ?")
         vals.append(v)
         if k == "content":
@@ -1350,9 +1786,10 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
                 SELECT COUNT(*) AS ch_total,
                        SUM(CASE WHEN content != '' THEN 1 ELSE 0 END) AS ch_written,
                        COALESCE(SUM(word_count), 0) AS total_words,
-                       SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ch_ready,
+                       SUM(CASE WHEN status = 'ready' AND COALESCE(locked_for_edit, 0) = 0 THEN 1 ELSE 0 END) AS ch_ready,
                        SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS ch_published,
-                       SUM(CASE WHEN (status = 'outline' OR content = '') THEN 1 ELSE 0 END) AS ch_outline
+                       SUM(CASE WHEN (status = 'outline' OR content = '') THEN 1 ELSE 0 END) AS ch_outline,
+                       SUM(CASE WHEN COALESCE(publish_error, '') != '' THEN 1 ELSE 0 END) AS ch_pub_errors
                 FROM chapters WHERE book_id = ?
                 """,
                 (b["id"],),
@@ -1361,9 +1798,28 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
                 "SELECT id, chapter_no, title FROM chapters WHERE book_id = ? AND (status = 'outline' OR content = '') ORDER BY chapter_no ASC LIMIT 1",
                 (b["id"],),
             ).fetchone()
+            latest_metric_row = conn.execute(
+                "SELECT * FROM book_metrics WHERE book_id = ? ORDER BY record_date DESC LIMIT 1",
+                (b["id"],),
+            ).fetchone()
+            latest_metrics = dict(latest_metric_row) if latest_metric_row else None
+            retention_badge = ""
+            retention_hint = ""
+            if latest_metrics:
+                c3 = float(latest_metrics.get("completion_ch3") or 0)
+                c10 = float(latest_metrics.get("completion_ch10") or 0)
+                readers = int(latest_metrics.get("readers_active") or 0)
+                if (c10 >= 25.0 and c3 >= 48.0) or readers >= 10000:
+                    retention_badge = "🔥 建议提权加更"
+                    retention_hint = f"在读 {readers} / 3章完读 {c3:.1f}% / 10章完读 {c10:.1f}%，势头强劲建议提至 P9~P10 日更 4 章"
+                elif (c3 > 0 and c3 < 35.0) or (c10 > 0 and c10 < 15.0):
+                    retention_badge = "⚠️ 调优黄金三章"
+                    retention_hint = f"3章完读 {c3:.1f}% / 10章完读 {c10:.1f}% 偏低，建议点「AI 留存诊断」优化开篇与包装"
+
             ready_cnt = int(stats["ch_ready"] or 0)
             outline_cnt = int(stats["ch_outline"] or 0)
             total_words = int(stats["total_words"] or 0)
+            pub_err_cnt = int(stats["ch_pub_errors"] or 0)
             daily = max(1, int(b["daily_target_chapters"] or 2))
             min_buf = max(0, int(b["min_buffer_chapters"] or 6))
             book_status = str(b.get("status") or "writing")
@@ -1388,6 +1844,7 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
             urgency = 0 if (inactive or not nxt) else ((1000 if deficit > 0 else 0) + deficit * 25 + int(b["priority"]) * 10 - ready_cnt)
             outline_alert = (not inactive) and (outline_cnt <= 2)
             outline_alert_msg = f"🟠 仅剩 {outline_cnt} 章待写细纲，建议自动续写下 8 章" if outline_alert else ""
+            missing_comp = _detect_missing_compressions_in_conn(conn, b["id"]) if not inactive else []
             items.append(
                 {
                     **b,
@@ -1398,8 +1855,13 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
                     "chapters_ready": ready_cnt,
                     "chapters_published": int(stats["ch_published"] or 0),
                     "chapters_outline": outline_cnt,
+                    "publish_error_count": pub_err_cnt,
                     "outline_alert": outline_alert,
                     "outline_alert_msg": outline_alert_msg,
+                    "compression_alerts": missing_comp,
+                    "latest_metrics": latest_metrics,
+                    "retention_badge": retention_badge,
+                    "retention_hint": retention_hint,
                     "total_words": total_words,
                     "days_of_buffer": round(ready_cnt / daily, 1),
                     "buffer_deficit": deficit,
@@ -1461,12 +1923,14 @@ def query_publish_queue(
     limit: int = 10,
     db_path: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Publishing Agent queue: returns chapters ordered by chapter_no ASC with parent book metadata."""
+    """Publishing Agent queue: returns chapters ordered by chapter_no ASC with parent book metadata (skips locked_for_edit ready chapters)."""
     where = ["c.content != ''"]
     params: List[Any] = []
     if status:
         where.append("c.status = ?")
         params.append(status)
+        if status == "ready":
+            where.append("COALESCE(c.locked_for_edit, 0) = 0")
     if book_id:
         where.append("c.book_id = ?")
         params.append(book_id)
@@ -1487,6 +1951,344 @@ def query_publish_queue(
             d = _chapter_row(r)
             out.append(d)
         return out
+
+
+# ---------- V3 Pyramid Memory Summaries CRUD ----------
+
+
+def _memory_summary_row(row: sqlite3.Row) -> Dict[str, Any]:
+    d = dict(row)
+    d["key_changes_json"] = _json_loads(d.get("key_changes_json"), {})
+    return d
+
+
+def list_memory_summaries(book_id: int, scope: Optional[str] = None, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_conn(db_path) as conn:
+        if scope:
+            rows = conn.execute(
+                "SELECT * FROM memory_summaries WHERE book_id = ? AND scope = ? ORDER BY start_chapter ASC, id ASC",
+                (book_id, scope),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM memory_summaries WHERE book_id = ? ORDER BY CASE scope WHEN 'volume' THEN 0 ELSE 1 END, start_chapter ASC, id ASC",
+                (book_id,),
+            ).fetchall()
+        return [_memory_summary_row(r) for r in rows]
+
+
+def upsert_memory_summary(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
+    scope = str(data.get("scope") or "arc").strip().lower()
+    if scope not in ("arc", "volume"):
+        scope = "arc"
+    vol_no = max(1, int(data.get("volume_no") or 1))
+    start_ch = max(1, int(data.get("start_chapter") or 1))
+    end_ch = max(start_ch, int(data.get("end_chapter") or start_ch))
+    summary = str(data.get("summary") or "").strip()[:1200]
+    kc = data.get("key_changes_json") if isinstance(data.get("key_changes_json"), dict) else {}
+    ts = now_iso()
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO memory_summaries (
+                book_id, scope, volume_no, start_chapter, end_chapter, summary, key_changes_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(book_id, scope, start_chapter, end_chapter) DO UPDATE SET
+                volume_no = excluded.volume_no,
+                summary = excluded.summary,
+                key_changes_json = excluded.key_changes_json,
+                updated_at = excluded.updated_at
+            """,
+            (book_id, scope, vol_no, start_ch, end_ch, summary, json.dumps(kc, ensure_ascii=False), ts, ts),
+        )
+        row = conn.execute(
+            "SELECT * FROM memory_summaries WHERE book_id = ? AND scope = ? AND start_chapter = ? AND end_chapter = ?",
+            (book_id, scope, start_ch, end_ch),
+        ).fetchone()
+        return _memory_summary_row(row)
+
+
+def delete_memory_summary(summary_id: int, db_path: Optional[str] = None) -> bool:
+    with get_conn(db_path) as conn:
+        return conn.execute("DELETE FROM memory_summaries WHERE id = ?", (summary_id,)).rowcount > 0
+
+
+def _detect_missing_compressions_in_conn(conn: sqlite3.Connection, book_id: int) -> List[Dict[str, Any]]:
+    """Detect completed 10-chapter arcs or completed prior volumes lacking a pyramid summary."""
+    alerts: List[Dict[str, Any]] = []
+    ch_rows = conn.execute(
+        "SELECT chapter_no, volume_no FROM chapters WHERE book_id = ? AND content != '' ORDER BY chapter_no ASC",
+        (book_id,),
+    ).fetchall()
+    if not ch_rows:
+        return alerts
+    written_nos = [int(r["chapter_no"]) for r in ch_rows]
+    max_written = max(written_nos)
+    existing = conn.execute(
+        "SELECT scope, volume_no, start_chapter, end_chapter FROM memory_summaries WHERE book_id = ?",
+        (book_id,),
+    ).fetchall()
+    arc_ranges = [(int(r["start_chapter"]), int(r["end_chapter"])) for r in existing if r["scope"] == "arc"]
+    vol_covered = {int(r["volume_no"]) for r in existing if r["scope"] == "volume"}
+
+    max_block = (max_written // 10) * 10
+    for end_ch in range(10, max_block + 1, 10):
+        start_ch = end_ch - 9
+        covered = any(s <= start_ch and e >= end_ch for s, e in arc_ranges)
+        if not covered:
+            vol_no = next((int(r["volume_no"]) for r in ch_rows if int(r["chapter_no"]) == end_ch), 1)
+            alerts.append(
+                {
+                    "scope": "arc",
+                    "volume_no": vol_no,
+                    "start_chapter": start_ch,
+                    "end_chapter": end_ch,
+                    "message": f"📦 [建议记忆压缩] 第 {start_ch}~{end_ch} 章尚未生成 Arc 单元摘要",
+                }
+            )
+
+    vols_seen = sorted({int(r["volume_no"]) for r in ch_rows})
+    if len(vols_seen) >= 2:
+        for prev_vol in vols_seen[:-1]:
+            if prev_vol not in vol_covered:
+                v_chs = [int(r["chapter_no"]) for r in ch_rows if int(r["volume_no"]) == prev_vol]
+                if v_chs:
+                    alerts.append(
+                        {
+                            "scope": "volume",
+                            "volume_no": prev_vol,
+                            "start_chapter": min(v_chs),
+                            "end_chapter": max(v_chs),
+                            "message": f"📦 [建议卷终归档] 第 {prev_vol} 卷（第 {min(v_chs)}~{max(v_chs)} 章）尚未生成卷终遗产摘要",
+                        }
+                    )
+    return alerts
+
+
+def detect_missing_compressions(book_id: int, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_conn(db_path) as conn:
+        return _detect_missing_compressions_in_conn(conn, book_id)
+
+
+# ---------- V3 Memory Change Logs (DeepSeek Auto-Memory Audit & 1-Click Revert) ----------
+
+
+def _memory_log_row(row: sqlite3.Row) -> Dict[str, Any]:
+    d = dict(row)
+    d["before_json"] = _json_loads(d.get("before_json"), {})
+    d["after_json"] = _json_loads(d.get("after_json"), {})
+    d["reverted"] = bool(d.get("reverted", 0))
+    return d
+
+
+def add_memory_change_log(
+    book_id: int,
+    chapter_id: int,
+    chapter_no: int,
+    source: str,
+    summary: str,
+    before_snapshot: Dict[str, Any],
+    after_snapshot: Dict[str, Any],
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    ts = now_iso()
+    with get_conn(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO memory_change_logs (
+                book_id, chapter_id, chapter_no, source, summary, before_json, after_json, reverted, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+            """,
+            (
+                book_id,
+                int(chapter_id or 0),
+                int(chapter_no or 0),
+                str(source or "deepseek_auto")[:40],
+                str(summary or "")[:400],
+                json.dumps(before_snapshot or {}, ensure_ascii=False),
+                json.dumps(after_snapshot or {}, ensure_ascii=False),
+                ts,
+            ),
+        )
+        row = conn.execute("SELECT * FROM memory_change_logs WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return _memory_log_row(row)
+
+
+def list_memory_change_logs(book_id: int, limit: int = 30, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM memory_change_logs WHERE book_id = ? ORDER BY id DESC LIMIT ?",
+            (book_id, max(1, min(100, int(limit)))),
+        ).fetchall()
+        return [_memory_log_row(r) for r in rows]
+
+
+def get_memory_change_log(log_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM memory_change_logs WHERE id = ?", (log_id,)).fetchone()
+        return _memory_log_row(row) if row else None
+
+
+def revert_memory_change_log(book_id: int, log_id: int, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Revert a single DeepSeek auto-memory change log cleanly (idempotent: rejects double-revert)."""
+    log = get_memory_change_log(log_id, db_path=db_path)
+    if not log or int(log["book_id"]) != int(book_id):
+        raise ValueError("未找到该记忆变更日志")
+    if log["reverted"]:
+        raise ValueError("该变更日志已经撤销过，不可重复撤销")
+
+    before = log.get("before_json") or {}
+    after = log.get("after_json") or {}
+    restored_chars = 0
+    deleted_chars = 0
+    deleted_summaries = 0
+    ts = now_iso()
+
+    with get_conn(db_path) as conn:
+        for prev_char in (before.get("updated_characters") or []):
+            cid = prev_char.get("id")
+            if not cid:
+                continue
+            conn.execute(
+                """
+                UPDATE characters
+                SET role = ?, personality = ?, appearance = ?, realm_or_level = ?,
+                    location = ?, relationships = ?, items_or_abilities = ?, status = ?, notes = ?,
+                    tier = ?, aliases = ?, stats_json = ?, milestones = ?, last_seen_chapter = ?,
+                    updated_at = ?
+                WHERE id = ? AND book_id = ?
+                """,
+                (
+                    str(prev_char.get("role") or "配角"),
+                    str(prev_char.get("personality") or ""),
+                    str(prev_char.get("appearance") or ""),
+                    str(prev_char.get("realm_or_level") or ""),
+                    str(prev_char.get("location") or ""),
+                    str(prev_char.get("relationships") or ""),
+                    str(prev_char.get("items_or_abilities") or ""),
+                    str(prev_char.get("status") or "活跃"),
+                    str(prev_char.get("notes") or ""),
+                    str(prev_char.get("tier") or "supporting"),
+                    json.dumps(prev_char.get("aliases") or [], ensure_ascii=False),
+                    json.dumps(prev_char.get("stats_json") or {}, ensure_ascii=False),
+                    json.dumps(prev_char.get("milestones") or [], ensure_ascii=False),
+                    int(prev_char.get("last_seen_chapter") or 0),
+                    ts,
+                    int(cid),
+                    int(book_id),
+                ),
+            )
+            restored_chars += 1
+
+        for new_cid in (after.get("created_char_ids") or []):
+            cur = conn.execute("DELETE FROM characters WHERE id = ? AND book_id = ?", (int(new_cid), int(book_id)))
+            deleted_chars += cur.rowcount
+
+        for new_sid in (after.get("created_summary_ids") or []):
+            cur = conn.execute("DELETE FROM memory_summaries WHERE id = ? AND book_id = ?", (int(new_sid), int(book_id)))
+            deleted_summaries += cur.rowcount
+
+        conn.execute("UPDATE memory_change_logs SET reverted = 1 WHERE id = ?", (int(log_id),))
+
+    return {
+        "ok": True,
+        "log_id": log_id,
+        "restored_chars": restored_chars,
+        "deleted_chars": deleted_chars,
+        "deleted_summaries": deleted_summaries,
+        "summary": f"已撤销变更 #{log_id}：恢复 {restored_chars} 个角色、移除 {deleted_chars} 个自动新建角色、移除 {deleted_summaries} 条自动摘要",
+    }
+
+
+# ---------- V3 Book Metrics & Packaging Experiments (Publishing Agent Feedback Loop) ----------
+
+
+def upsert_book_metrics(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
+    record_date = str(data.get("record_date") or shanghai_today()).strip()[:20]
+    ts = now_iso()
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO book_metrics (
+                book_id, record_date, readers_active, shelf_count,
+                completion_ch1, completion_ch3, completion_ch10, daily_revenue, notes, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(book_id, record_date) DO UPDATE SET
+                readers_active = excluded.readers_active,
+                shelf_count = excluded.shelf_count,
+                completion_ch1 = excluded.completion_ch1,
+                completion_ch3 = excluded.completion_ch3,
+                completion_ch10 = excluded.completion_ch10,
+                daily_revenue = excluded.daily_revenue,
+                notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE book_metrics.notes END,
+                updated_at = excluded.updated_at
+            """,
+            (
+                book_id,
+                record_date,
+                max(0, int(data.get("readers_active") or 0)),
+                max(0, int(data.get("shelf_count") or 0)),
+                max(0.0, min(100.0, float(data.get("completion_ch1") or 0))),
+                max(0.0, min(100.0, float(data.get("completion_ch3") or 0))),
+                max(0.0, min(100.0, float(data.get("completion_ch10") or 0))),
+                max(0.0, float(data.get("daily_revenue") or 0)),
+                str(data.get("notes") or "").strip()[:500],
+                ts,
+                ts,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM book_metrics WHERE book_id = ? AND record_date = ?",
+            (book_id, record_date),
+        ).fetchone()
+        return dict(row)
+
+
+def list_book_metrics(book_id: int, limit: int = 30, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM book_metrics WHERE book_id = ? ORDER BY record_date DESC LIMIT ?",
+            (book_id, max(1, min(120, int(limit)))),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_latest_book_metrics(book_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    rows = list_book_metrics(book_id, limit=1, db_path=db_path)
+    return rows[0] if rows else None
+
+
+def add_packaging_experiment(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
+    ts = now_iso()
+    changed_at = str(data.get("changed_at") or shanghai_today()).strip()[:30]
+    with get_conn(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO packaging_experiments (
+                book_id, changed_at, title_used, cover_style, blurb_version, ctr_note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                book_id,
+                changed_at,
+                str(data.get("title_used") or "").strip()[:100],
+                str(data.get("cover_style") or "").strip()[:60],
+                str(data.get("blurb_version") or "").strip()[:800],
+                str(data.get("ctr_note") or "").strip()[:500],
+                ts,
+            ),
+        )
+        row = conn.execute("SELECT * FROM packaging_experiments WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return dict(row)
+
+
+def list_packaging_experiments(book_id: int, limit: int = 20, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM packaging_experiments WHERE book_id = ? ORDER BY id DESC LIMIT ?",
+            (book_id, max(1, min(100, int(limit)))),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def backup_database(keep_last: int = 7, db_path: Optional[str] = None) -> Dict[str, Any]:
