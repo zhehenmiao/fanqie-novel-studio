@@ -303,20 +303,36 @@
       background: var(--surface-soft);
     }
 
-    /* Right Memory Tabs */
-    .rtabs { display: flex; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+    /* Right Memory Tabs (clean 3x2 grid so all 6 tabs & counts have generous breathing room) */
+    .rtabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+      padding: 6px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
     .rtab {
-      flex: 1;
       text-align: center;
-      padding: 9px 3px;
-      font-size: 11px;
+      padding: 6px 4px;
+      font-size: 11.5px;
       font-weight: 700;
       color: var(--muted);
       cursor: pointer;
-      border-bottom: 2px solid transparent;
+      border-radius: 8px;
+      border: 1px solid transparent;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: all 0.15s ease;
     }
-    .rtab.active { color: var(--tomato); border-bottom-color: var(--tomato); background: #fff; }
+    .rtab:hover { color: var(--ink); background: rgba(255,255,255,0.65); }
+    .rtab.active {
+      color: var(--tomato);
+      background: #fff;
+      border-color: rgba(255, 92, 53, 0.28);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
     .agent-tabs { display: flex; gap: 8px; margin-bottom: 10px; }
     .agent-tab {
       flex: 1;
