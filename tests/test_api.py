@@ -1809,6 +1809,18 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     assert p2.status_code == 200
     assert p2.json()["item"]["used_meme_terms"] == ["红温破防"]
 
+    # 4. Verify new built-in absurd comedy Skill 2.0 preset is seeded & injectable into writing-pack
+    skills = client.get("/api/skills", headers=admin_h).json()["items"]
+    absurd = next((s for s in skills if s["id"] == "fanqie_absurd_comedy"), None)
+    assert absurd is not None
+    assert "一本正经胡说八道" in absurd["rules_markdown"]
+    assert "严禁解释笑点" in absurd["rules_markdown"]
+    client.patch(f"/api/books/{bk['book']['id']}", headers=admin_h, json={"skill_preset_id": "fanqie_absurd_comedy"})
+    pack = client.get(f"/api/agent/writing-pack/{ch_id}", headers=admin_h).json()
+    assert "抽象无厘头" in pack["system_prompt"]
+    assert "喜剧三拍刀法" in pack["system_prompt"]
+
+
 
 
 
