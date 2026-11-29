@@ -294,6 +294,8 @@ def fetch_memes_for_chapter(
             if str(m.get("usage_type") or "") in ("news_event", "niche_media"):
                 continue
             term = str(m.get("term") or "").strip()
+            if str(m.get("source_type") or "") == "trending" and len(term) >= 8:
+                continue
             if not term or term in seen or term in cooled:
                 continue
             seen.add(term)
