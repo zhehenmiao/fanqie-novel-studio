@@ -1,6 +1,7 @@
 """Fanqie Novel 3:4 (600x800) vertical book cover generator (zero-cost Pillow + optional AI image API)."""
 
 import base64
+import io
 import logging
 import os
 import re
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.config import DATA_DIR
 from app.db import get_all_app_settings
@@ -240,3 +241,49 @@ def generate_ai_cover(book: Dict[str, Any], prompt: str) -> Optional[str]:
     except Exception as e:
         logger.warning("AI cover generation failed: %s", e)
     return None
+
+
+def save_uploaded_book_cover(
+    book_id: int,
+    image_data: str,
+    auto_fit: bool = True,
+    max_bytes: int = 10 * 1024 * 1024,
+) -> Tuple[str, Tuple[int, int]]:
+    """Decode a base64 / data-URL custom cover image, optionally smart-crop to Fanqie 600x800 (3:4), and save as PNG."""
+    raw_str = str(image_data or "").strip()
+    if "," in raw_str and raw_str.lower().startswith("data:"):
+        raw_str = raw_str.split(",", 1)[1]
+    try:
+        raw_bytes = base64.b64decode(raw_str, validate=True)
+    except Exception:
+        raise ValueError("图片数据编码无效，请选择正常的 PNG / JPG / WEBP 图片文件。")
+    if not raw_bytes:
+        raise ValueError("上传的图片为空。")
+    if len(raw_bytes) > max_bytes:
+        raise ValueError("图片体积超过 10MB 上限，请压缩后再上传。")
+
+    try:
+        img = Image.open(io.BytesIO(raw_bytes))
+        img = ImageOps.exif_transpose(img)
+    except Exception:
+        raise ValueError("无法识别该图片格式，仅支持 PNG / JPG / WEBP。")
+
+    # Flatten transparency onto dark canvas if RGBA/P
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        bg = Image.new("RGB", img.size, (20, 22, 30))
+        rgba = img.convert("RGBA")
+        bg.paste(rgba, mask=rgba.split()[-1])
+        img = bg
+    else:
+        img = img.convert("RGB")
+
+    if auto_fit:
+        img = ImageOps.fit(img, (600, 800), method=Image.Resampling.LANCZOS)
+    else:
+        img.thumbnail((1200, 1600), Image.Resampling.LANCZOS)
+
+    COVER_DIR.mkdir(parents=True, exist_ok=True)
+    fname = f"book_{int(book_id)}_custom_cover.png"
+    out_path = COVER_DIR / fname
+    img.save(out_path, format="PNG", optimize=True)
+    return f"/api/covers/{fname}", img.size

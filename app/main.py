@@ -29,7 +29,7 @@ from app.config import (
     settings,
 )
 from app import cover as cover_mod
-from app.cover import generate_ai_cover, render_book_cover
+from app.cover import generate_ai_cover, render_book_cover, save_uploaded_book_cover
 from app.db import (
     add_task_log,
     backup_database,
@@ -502,6 +502,11 @@ class CoverRenderReq(BaseModel):
     ai_prompt: str = ""
 
 
+class CoverUploadReq(BaseModel):
+    image_data: str = Field(..., min_length=20)
+    auto_fit: bool = True
+
+
 class MarkPublishedReq(BaseModel):
     published_url: str = ""
 
@@ -925,6 +930,21 @@ def render_book_cover_endpoint(book_id: int, req: CoverRenderReq):
         cover_url = render_book_cover(b, style_id=req.cover_style, author_name=author)
     updated = update_book(book_id, {"cover_url": cover_url, "cover_style": req.cover_style})
     return {"ok": True, "cover_url": cover_url, "item": updated}
+
+
+@app.post("/api/books/{book_id}/cover/upload", dependencies=[Depends(require_writer_perm("writer.cover_render"))])
+def upload_book_cover_endpoint(book_id: int, req: CoverUploadReq):
+    """Upload a custom cover image (PNG/JPG/WEBP via base64/data URL), optionally auto-cropped to Fanqie 600x800 (3:4)."""
+    b = get_book(book_id)
+    if not b:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    try:
+        cover_url, size = save_uploaded_book_cover(book_id, req.image_data, auto_fit=req.auto_fit)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    updated = update_book(book_id, {"cover_url": cover_url, "cover_style": "custom"})
+    add_task_log("upload_cover", "success", f"《{b['title']}》已上传自定义封面（{size[0]}×{size[1]}）")
+    return {"ok": True, "cover_url": cover_url, "size": list(size), "item": updated}
 
 
 # Characters & Foreshadows

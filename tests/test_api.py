@@ -864,6 +864,49 @@ def test_p0_p1_p2_production_upgrades(client: TestClient, monkeypatch):
     assert "草台班子" in other_cooled
 
 
+def test_custom_cover_upload_auto_fit_and_validation(client: TestClient):
+    import base64
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    bk = client.post("/api/books", headers=admin_h, json={"title": "自定义封面测试书"}).json()["item"]
+    bid = bk["id"]
+
+    # 1. Create a 1000x1000 square PNG and upload with auto_fit=True -> cropped cleanly to 600x800
+    buf = io.BytesIO()
+    Image.new("RGBA", (1000, 1000), (220, 60, 40, 255)).save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    up = client.post(
+        f"/api/books/{bid}/cover/upload",
+        headers=admin_h,
+        json={"image_data": data_url, "auto_fit": True},
+    )
+    assert up.status_code == 200
+    assert up.json()["size"] == [600, 800]
+    cov_resp = client.get(up.json()["cover_url"])
+    assert cov_resp.status_code == 200
+    assert Image.open(io.BytesIO(cov_resp.content)).size == (600, 800)
+
+    # 2. Upload with auto_fit=False -> preserves original square aspect ratio (1000x1000)
+    up2 = client.post(
+        f"/api/books/{bid}/cover/upload",
+        headers=admin_h,
+        json={"image_data": data_url, "auto_fit": False},
+    )
+    assert up2.status_code == 200
+    assert up2.json()["size"] == [1000, 1000]
+
+    # 3. Invalid image payload returns 400
+    bad = client.post(
+        f"/api/books/{bid}/cover/upload",
+        headers=admin_h,
+        json={"image_data": "data:image/png;base64,bm90LWFuLWltYWdl", "auto_fit": True},
+    )
+    assert bad.status_code == 400
+
+
+
 
 
 
