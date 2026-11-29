@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from app.config import DEFAULT_SKILL_PRESETS, now_iso, settings, shanghai_today
+from app.config import DEFAULT_SKILL_PRESETS, normalize_scene_tags, now_iso, settings, shanghai_today
 
 
 @contextmanager
@@ -332,6 +332,8 @@ def init_db(db_path: Optional[str] = None) -> None:
             _backfill_characters_in_conn(conn, promote_core=added_char_tier, scan_chapters=added_char_last_seen)
         # Idempotently normalize legacy Chinese character.status values (e.g. '活跃') to canonical English enum
         _normalize_existing_character_statuses_in_conn(conn)
+        # Idempotently normalize any non-standard chapter scene_tags to canonical 10 CHAPTER_SCENES
+        _normalize_existing_chapter_scene_tags_in_conn(conn)
 
         fac_cols = {r[1] for r in conn.execute("PRAGMA table_info(factions)").fetchall()}
         if "status" not in fac_cols:
@@ -1573,6 +1575,20 @@ def get_chapter(chapter_id: int, db_path: Optional[str] = None) -> Optional[Dict
         return _chapter_row(row) if row else None
 
 
+def _normalize_existing_chapter_scene_tags_in_conn(conn: sqlite3.Connection) -> int:
+    rows = conn.execute("SELECT id, scene_tags FROM chapters WHERE scene_tags != '[]' AND scene_tags != ''").fetchall()
+    changed = 0
+    for r in rows:
+        raw_list = _json_loads(r["scene_tags"], [])
+        if not isinstance(raw_list, list) or not raw_list:
+            continue
+        norm = normalize_scene_tags(raw_list, max_tags=3)
+        if norm != raw_list:
+            conn.execute("UPDATE chapters SET scene_tags = ? WHERE id = ?", (json.dumps(norm, ensure_ascii=False), int(r["id"])))
+            changed += 1
+    return changed
+
+
 def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     ts = now_iso()
     ch_no = int(data["chapter_no"])
@@ -1584,6 +1600,8 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
             (book_id, ch_no),
         ).fetchone()
         if existing:
+            raw_scenes = data.get("scene_tags") if data.get("scene_tags") is not None else _json_loads(existing["scene_tags"], [])
+            norm_scenes = normalize_scene_tags(raw_scenes, max_tags=3)
             conn.execute(
                 """
                 UPDATE chapters
@@ -1604,7 +1622,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                     int(data.get("volume_no", existing["volume_no"])),
                     str(data.get("volume_title") or existing["volume_title"]),
                     str(data.get("title") or existing["title"]).strip()[:80],
-                    json.dumps(data.get("scene_tags") or _json_loads(existing["scene_tags"], []), ensure_ascii=False),
+                    json.dumps(norm_scenes, ensure_ascii=False),
                     str(data.get("outline") or existing["outline"]).strip(),
                     str(data.get("hook_plan") or existing["hook_plan"]).strip(),
                     content, content,
@@ -1619,6 +1637,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
             row = conn.execute("SELECT * FROM chapters WHERE id = ?", (existing["id"],)).fetchone()
             return _chapter_row(row)
 
+        norm_scenes_new = normalize_scene_tags(data.get("scene_tags") or [], max_tags=3)
         cur = conn.execute(
             """
             INSERT INTO chapters (
@@ -1633,7 +1652,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                 str(data.get("volume_title") or "第一卷"),
                 ch_no,
                 str(data.get("title") or f"第{ch_no}章").strip()[:80],
-                json.dumps(data.get("scene_tags") or [], ensure_ascii=False),
+                json.dumps(norm_scenes_new, ensure_ascii=False),
                 str(data.get("outline") or "").strip(),
                 str(data.get("hook_plan") or "").strip(),
                 content,
@@ -1665,7 +1684,9 @@ def update_chapter(chapter_id: int, patch: Dict[str, Any], db_path: Optional[str
     for k, v in patch.items():
         if k not in allowed or v is None:
             continue
-        if k in ("scene_tags", "used_meme_terms", "state_diff", "quality_report", "deep_review", "ai_audit_json"):
+        if k == "scene_tags":
+            v = json.dumps(normalize_scene_tags(v, max_tags=3), ensure_ascii=False)
+        elif k in ("used_meme_terms", "state_diff", "quality_report", "deep_review", "ai_audit_json"):
             v = json.dumps(v, ensure_ascii=False)
         elif k == "emotion_score":
             v = max(-5, min(5, int(v)))

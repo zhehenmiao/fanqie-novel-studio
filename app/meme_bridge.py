@@ -14,7 +14,7 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 import httpx
 
-from app.config import GENRE_TO_MEME_GENRE, settings
+from app.config import GENRE_TO_MEME_GENRE, normalize_scene_tags, settings
 from app.db import get_all_app_settings, get_book_recent_used_memes, get_matrix_recent_used_memes
 
 logger = logging.getLogger(__name__)
@@ -73,8 +73,16 @@ FALLBACK_MEMES: List[Dict[str, Any]] = [
     {"term": "包的", "meaning": "绝对稳了、包在我身上的自信口癖", "example_dialogue": "这波打脸稳不稳？那必须是包的。", "source_type": "classic", "genre_tags": ["全题材通用"]},
     {"term": "硬控三秒", "meaning": "一句话或一幕离谱场面让人当场石化愣住", "example_dialogue": "长老被他一句算时薪直接硬控了三秒。", "source_type": "classic", "genre_tags": ["全题材通用", "修仙玄幻", "末世爽剧"]},
     {"term": "红温破防", "meaning": "被精准戳中痛点气到满脸通红失去理智", "example_dialogue": "王执事瞬间红温，手里的戒尺差点捏断。", "source_type": "classic", "genre_tags": ["全题材通用", "修仙玄幻", "都市职场"]},
-    {"term": "怎么不算呢", "meaning": "理直气壮把歪理说得合情合理的神转折", "example_dialogue": "把诡异BOSS劝退去考编，怎么不算渡化呢？", "source_type": "classic", "genre_tags": ["全题材通用"]},
-    {"term": "情绪价值拉满", "meaning": "极其会哄人或反讽对方把自己气笑", "example_dialogue": "反派临死前还在帮我叠buff，情绪价值直接拉满。", "source_type": "classic", "genre_tags": ["都市职场", "古风宫斗", "全题材通用"]},
+    {"term": "怎么不算呢", "meaning": "理直气壮把歪理说得合情合理的神转折", "example_dialogue": "把诡异BOSS劝退去考编，怎么不算渡化呢？", "source_type": "classic", "genre_tags": ["全题材通用"], "scene_tags": ["吐槽无语", "阴阳怪气"]},
+    {"term": "情绪价值拉满", "meaning": "极其会哄人或反讽对方把自己气笑", "example_dialogue": "反派临死前还在帮我叠buff，情绪价值直接拉满。", "source_type": "classic", "genre_tags": ["都市职场", "古风宫斗", "全题材通用"], "scene_tags": ["阴阳怪气", "恋爱吃瓜"]},
+    {"term": "已老实求放过", "meaning": "秒怂认错或装可怜反向拿捏对手", "example_dialogue": "刚才还叫嚣灭门的护法，三招后已老实求放过。", "source_type": "classic", "genre_tags": ["全题材通用", "修仙玄幻"], "scene_tags": ["装逼打脸", "摆烂自嘲"]},
+    {"term": "那咋了", "meaning": "理直气壮拒绝内耗、绝不接对方道德绑架", "example_dialogue": "“你把长老丹炉炸了！”“那咋了，他炉子质量不过关。”", "source_type": "classic", "genre_tags": ["全题材通用", "都市职场"], "scene_tags": ["社畜发疯", "摆烂自嘲"]},
+    {"term": "偷感很重", "meaning": "鬼鬼祟祟、做贼心虚的搞笑既视感", "example_dialogue": "大反派半夜摸进厨房偷吃灵果，浑身偷感很重。", "source_type": "classic", "genre_tags": ["全题材通用", "都市职场"], "scene_tags": ["吐槽无语", "恋爱吃瓜"]},
+    {"term": "水灵灵地", "meaning": "丝滑又莫名其妙地突然发生某件离谱事", "example_dialogue": "护山大阵就这么水灵灵地被他用一张请假条干碎了。", "source_type": "classic", "genre_tags": ["全题材通用", "修仙玄幻"], "scene_tags": ["震惊反转", "吐槽无语"]},
+    {"term": "泼天富贵", "meaning": "突如其来的巨额好处或天降横财", "example_dialogue": "这波泼天富贵终于轮到我这个外门杂役接住了！", "source_type": "classic", "genre_tags": ["全题材通用", "都市职场"], "scene_tags": ["装逼打脸", "震惊反转"]},
+    {"term": "人生是旷野", "meaning": "反内卷跳出既定轨道的松弛宣言", "example_dialogue": "卷什么卷，修仙是旷野不是轨道，下班！", "source_type": "classic", "genre_tags": ["都市职场", "全题材通用"], "scene_tags": ["摆烂自嘲", "社畜发疯"]},
+    {"term": "主打一个陪伴", "meaning": "毫无实际输出全靠在场凑数混功劳", "example_dialogue": "打BOSS时师兄全程在角落喊加油，主打一个陪伴。", "source_type": "classic", "genre_tags": ["全题材通用", "校园二次元"], "scene_tags": ["吐槽无语", "摆烂自嘲"]},
+    {"term": "世界是个巨大的草台班子", "meaning": "看穿高层权威背后全是漏洞的清醒吐槽", "example_dialogue": "见了总坛长老会才懂，世界真是个巨大的草台班子。", "source_type": "classic", "genre_tags": ["都市职场", "全题材通用"], "scene_tags": ["大厂黑话", "吐槽无语"]},
 ]
 
 
@@ -197,8 +205,9 @@ def fetch_memes_for_chapter(
         db_path=db_path,
     )
     meme_genre = GENRE_TO_MEME_GENRE.get(genre, "全题材通用")
-    scenes = [s for s in (scene_tags or []) if s][:2]
+    scenes = normalize_scene_tags(scene_tags or [], max_tags=4)
     scenes_set = set(scenes)
+    heavy_floor = 12 if meme_intensity == "heavy" else min_pool
 
     candidates: List[Dict[str, Any]] = []
     source = "fallback"
@@ -207,7 +216,7 @@ def fetch_memes_for_chapter(
         try:
             with httpx.Client(timeout=8.0, follow_redirects=True) as client:
                 hdrs = _headers(cfg["api_key"])
-                # 1. Pull scene-matched + genre-matched memes
+                # 1. Pull scene-matched + genre-matched memes across ALL chapter scene_tags
                 if scenes:
                     for sc in scenes:
                         r = client.get(
@@ -238,6 +247,33 @@ def fetch_memes_for_chapter(
                     if r.status_code == 200:
                         candidates.extend(r.json().get("items") or [])
                         source = "meme-kb"
+
+                # 4. Heavy-intensity (or narrow pool) union backfill: relax genre filter and union ALL chapter scene_tags
+                uncooled_preview = {
+                    str(m.get("term") or "").strip()
+                    for m in candidates
+                    if str(m.get("term") or "").strip() and str(m.get("term") or "").strip() not in cooled
+                }
+                if len(uncooled_preview) < max(heavy_floor, min_pool):
+                    for sc in scenes:
+                        r = client.get(
+                            f"{cfg['url']}/api/memes",
+                            params={"scene": sc, "limit": 24},
+                            headers=hdrs,
+                        )
+                        if r.status_code == 200:
+                            candidates.extend(r.json().get("items") or [])
+                            source = "meme-kb"
+                    uncooled_after = {
+                        str(m.get("term") or "").strip()
+                        for m in candidates
+                        if str(m.get("term") or "").strip() and str(m.get("term") or "").strip() not in cooled
+                    }
+                    if len(uncooled_after) < max(heavy_floor, min_pool):
+                        r = client.get(f"{cfg['url']}/api/memes", params={"limit": 36}, headers=hdrs)
+                        if r.status_code == 200:
+                            candidates.extend(r.json().get("items") or [])
+                            source = "meme-kb"
         except Exception as e:
             logger.warning("meme-kb fetch failed, using fallback memes: %s", e)
 
@@ -267,8 +303,8 @@ def fetch_memes_for_chapter(
             )
 
     _ingest(candidates)
-    # Guarantee minimum candidate pool for medium/heavy intensity using genre-tagged built-in classics
-    if len(fresh) < min_pool:
+    # Guarantee minimum candidate pool (heavy >= 12 uncooled!) using scene/genre-tagged built-in classics
+    if len(fresh) < max(heavy_floor, min_pool):
         _ingest(FALLBACK_MEMES)
 
     scored = sorted(

@@ -1650,6 +1650,60 @@ def test_v3_1_refinements_volume_coverage_parallel_meme_stagger_status_slim_and_
     assert "反内卷账本系统" in b1_mc["items_or_abilities"]
 
 
+def test_v3_2_scene_tags_normalization_and_heavy_meme_pool_union_floor(client: TestClient, monkeypatch):
+    from app import db as db_mod
+    from app import meme_bridge
+    from app.config import CHAPTER_SCENES
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_v32"})
+    writer_h = {"Authorization": "Bearer fnw_v32"}
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
+    meme_bridge.clear_inflight_meme_leases()
+
+    # 1. Freeform scene_tags on create_book & batch-outlines auto-normalize into official 10 CHAPTER_SCENES
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "场景归一化与重度热梗保底测试",
+            "genre": "玄幻修仙",
+            "meme_intensity": "heavy",
+            "chapters": [
+                {"chapter_no": 1, "title": "第一章", "scene_tags": ["爆笑迪化", "公费旅游"]},
+            ],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+    ch1_tags = bk["chapters"][0]["scene_tags"]
+    assert ch1_tags and all(t in CHAPTER_SCENES for t in ch1_tags)
+    assert "吐槽无语" in ch1_tags and "装逼打脸" in ch1_tags
+
+    bo = client.post(
+        f"/api/agent/books/{bid}/chapters/batch-outlines",
+        headers=writer_h,
+        json={
+            "chapters": [
+                {"chapter_no": 2, "title": "第二章", "scene_tags": ["嘴炮反杀", "公费旅游", "未知自由词"]},
+            ]
+        },
+    ).json()
+    ch2_tags = bo["items"][0]["scene_tags"]
+    assert ch2_tags and all(t in CHAPTER_SCENES for t in ch2_tags)
+    assert "装逼打脸" in ch2_tags and ("社畜发疯" in ch2_tags or "摆烂自嘲" in ch2_tags)
+
+    # 2. Heavy-intensity book with 8 already-cooled memes still gets >= 12 uncooled memes via union floor!
+    cooled_terms = [m["term"] for m in meme_bridge.FALLBACK_MEMES[:8]]
+    db_mod.update_chapter(bk["chapters"][0]["id"], {"content": "测试正文" * 20, "used_meme_terms": cooled_terms, "status": "ready"})
+
+    pack2 = client.get(f"/api/agent/writing-pack/{bo['items'][0]['id']}", headers=writer_h).json()
+    returned_terms = [m["term"] for m in pack2["memes"]]
+    assert len(returned_terms) >= 12
+    assert set(returned_terms).isdisjoint(set(cooled_terms))
+
+
+
 
 
 

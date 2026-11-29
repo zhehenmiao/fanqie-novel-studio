@@ -100,6 +100,60 @@ CHAPTER_SCENES: List[str] = [
     "谐音玩梗",
 ]
 
+SCENE_TAG_KEYWORD_MAP: List[tuple] = [
+    ("装逼打脸", ("装逼", "打脸", "反杀", "碾压", "虐渣", "霸气", "镇压", "翻盘", "复仇", "迪化", "嘴炮", "炫富", "掉马", "逆袭", "夺权", "算账", "教训", "惩戒", "威压")),
+    ("吐槽无语", ("吐槽", "无语", "沙雕", "爆笑", "离谱", "搞笑", "喜剧", "荒诞", "乐子", "尴尬", "社死", "发笑")),
+    ("社畜发疯", ("社畜", "发疯", "职场", "加班", "内卷", "老板", "裁员", "辞职", "掀桌", "考勤", "工资", "绩效", "打工", "讨薪", "整顿", "公费")),
+    ("阴阳怪气", ("阴阳", "嘲讽", "讽刺", "毒舌", "绿茶", "拱火", "挑衅", "挖苦", "暗讽", "甩锅", "道德绑架", "pua", "反讽", "冷嘲")),
+    ("震惊反转", ("震惊", "反转", "揭秘", "真相", "悬疑", "诡异", "怪谈", "恐怖", "破局", "智斗", "布局", "伏笔", "意外", "突发", "异变", "惊悚", "阴谋", "危机", "逃生", "规则")),
+    ("恋爱吃瓜", ("恋爱", "吃瓜", "甜宠", "恋综", "修罗场", "八卦", "追妻", "虐恋", "暧昧", "感情", "婚礼", "相亲", "绯闻", "娱乐圈", "直播", "嗑糖")),
+    ("大厂黑话", ("黑话", "赋能", "抓手", "闭环", "汇报", "ppt", "方案", "复盘", "述职", "商战", "资本", "合同", "融资", "股权", "审计", "开会", "官僚", "画饼")),
+    ("中二热血", ("热血", "中二", "决战", "突破", "升级", "悟道", "宗门", "大比", "秘境", "副本", "拼命", "死战", "觉醒", "进阶", "渡劫", "团战", "燃")),
+    ("摆烂自嘲", ("摆烂", "自嘲", "躺平", "佛系", "咸鱼", "苟道", "老六", "偷懒", "养老", "松弛", "摸鱼", "旅游", "度假", "划水", "带薪")),
+    ("谐音玩梗", ("谐音", "玩梗", "弹幕", "热梗", "鬼畜", "抽象", "整活", "梗王", "梗")),
+]
+
+
+def normalize_scene_tags(raw_tags: object, max_tags: int = 3) -> List[str]:
+    """Map freeform scene_tags (e.g. '爆笑迪化', '公费旅游', '嘴炮反杀') onto the 10 canonical CHAPTER_SCENES."""
+    if not raw_tags:
+        return []
+    if isinstance(raw_tags, str):
+        items = [x.strip() for x in raw_tags.replace("、", ",").replace("/", ",").split(",") if x.strip()]
+    elif isinstance(raw_tags, (list, tuple, set)):
+        items = [str(x or "").strip() for x in raw_tags if str(x or "").strip()]
+    else:
+        return []
+
+    valid_set = set(CHAPTER_SCENES)
+    out: List[str] = []
+
+    def _add(tag: str) -> None:
+        if tag in valid_set and tag not in out:
+            out.append(tag)
+
+    for raw in items:
+        if raw in valid_set:
+            _add(raw)
+            continue
+        low = raw.lower()
+        scored: List[tuple] = []
+        for canonical, kws in SCENE_TAG_KEYWORD_MAP:
+            hits = sum(1 for kw in kws if kw in low)
+            if hits > 0:
+                scored.append((hits, canonical))
+        scored.sort(key=lambda x: -x[0])
+        for _h, canonical in scored[:2]:
+            _add(canonical)
+            if len(out) >= max_tags:
+                break
+        if len(out) >= max_tags:
+            break
+
+    if not out and items:
+        out.append("震惊反转")
+    return out[:max_tags]
+
 # Controllable meme intensity levels (prevents breaking immersion in serious scenes!)
 MEME_INTENSITY_LEVELS: List[Dict[str, str]] = [
     {
