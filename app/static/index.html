@@ -730,8 +730,12 @@
           </div>
           <div id="bmAltTitles" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px"></div>
           <div class="form-group">
-            <label>🎨 本书写作 Skill 模板（随时可给老书换绑，下一章立即可生效！）</label>
+            <label>🎨 本书主 Skill 模板（随时可给老书换绑，下一章立即生效）</label>
             <select id="bmSkill"></select>
+          </div>
+          <div class="form-group">
+            <label>✨ 附加叠加 Skill（可多选，与全站底规+主Skill三层无覆盖叠加）</label>
+            <div id="bmExtraSkills" style="display:flex;flex-wrap:wrap;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:10px;background:var(--surface-soft);max-height:92px;overflow-y:auto"></div>
           </div>
           <div class="form-row">
             <div class="form-group">
@@ -972,6 +976,10 @@
         <div class="form-group" style="flex:1.4"><label>模板名称</label><input type="text" id="skName" /></div>
       </div>
       <div class="form-group"><label>适用题材与简介</label><input type="text" id="skDesc" /></div>
+      <div class="form-row">
+        <div class="form-group"><label>适用题材 genres（逗号分隔，供写稿 Agent 自动匹配）</label><input type="text" id="skGenres" placeholder="例如：规则怪谈, 末世爽剧" /></div>
+        <div class="form-group"><label>风格标签 tags（逗号分隔）</label><input type="text" id="skTags" placeholder="例如：无限流, 中式民俗, 强反转" /></div>
+      </div>
       <div class="form-group"><label>Skill 规则正文（Markdown，写大纲/写正文/派给写稿Agent都会自动叠加注入）</label><textarea id="skRules" rows="8" style="line-height:1.65"></textarea></div>
       <div style="display:flex;justify-content:flex-end;margin-bottom:14px">
         <button class="btn-primary" onclick="saveSkillPreset()">保存当前规则模板</button>
@@ -2136,6 +2144,15 @@
       document.getElementById('bmCoverStyle').value = (b.cover_style && b.cover_style !== 'custom') ? b.cover_style : 'urban_neon';
       document.getElementById('bmTitle').value = b.title || '';
       if (document.getElementById('bmSkill')) document.getElementById('bmSkill').value = b.skill_preset_id || 'fanqie_brainhole';
+      const exSet = new Set(b.extra_skill_ids || []);
+      const exBox = document.getElementById('bmExtraSkills');
+      if (exBox) {
+        exBox.innerHTML = (state.meta.skill_presets || []).map(sk => `
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:2px 7px;border-radius:999px;background:#fff;border:1px solid var(--border);cursor:pointer">
+            <input type="checkbox" class="bm-extra-skill-cb" value="${esc(sk.id)}" ${exSet.has(sk.id) ? 'checked' : ''} style="width:auto" />
+            <span>${esc(sk.name)}</span>
+          </label>`).join('');
+      }
       document.getElementById('bmIntensity').value = b.meme_intensity || 'medium';
       document.getElementById('bmCooldown').value = b.meme_cooldown_chapters ?? 15;
       document.getElementById('bmTargetWords').value = b.target_words_per_chapter || 2300;
@@ -2151,11 +2168,16 @@
     }
     async function saveBookModal() {
       const b = state.book;
+      const primarySkill = document.getElementById('bmSkill').value;
+      const extraSkills = Array.from(document.querySelectorAll('.bm-extra-skill-cb:checked'))
+        .map(el => el.value)
+        .filter(id => id && id !== primarySkill);
       await api(`/api/books/${b.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
           title: document.getElementById('bmTitle').value.trim(),
-          skill_preset_id: document.getElementById('bmSkill').value,
+          skill_preset_id: primarySkill,
+          extra_skill_ids: extraSkills,
           meme_intensity: document.getElementById('bmIntensity').value,
           meme_cooldown_chapters: parseInt(document.getElementById('bmCooldown').value || '15', 10),
           target_words_per_chapter: parseInt(document.getElementById('bmTargetWords').value || '2300', 10),
@@ -2318,6 +2340,8 @@
       document.getElementById('skId').value = sk.id;
       document.getElementById('skName').value = sk.name;
       document.getElementById('skDesc').value = sk.desc;
+      document.getElementById('skGenres').value = (sk.genres || []).join(', ');
+      document.getElementById('skTags').value = (sk.tags || []).join(', ');
       document.getElementById('skRules').value = sk.rules_markdown;
     }
     function newCustomSkill() {
@@ -2325,18 +2349,23 @@
       document.getElementById('skId').value = id;
       document.getElementById('skName').value = '✨ 我的自定义流派模板';
       document.getElementById('skDesc').value = '';
+      document.getElementById('skGenres').value = '都市脑洞';
+      document.getElementById('skTags').value = '强反转, 爽文';
       document.getElementById('skRules').value = '【自定义流派铁律】\n1. 开篇钩子：\n2. 爽点循环：\n3. 专属雷区：\n4. 断章刀法：';
       showToast('已生成空白模板，填好后点「保存当前规则模板」即可');
     }
     async function saveSkillPreset() {
       const id = (document.getElementById('skId').value || document.getElementById('skSelect').value || '').trim();
       if (!id) { showToast('Skill ID 不能为空'); return; }
+      const splitList = v => String(v || '').split(/[,，、\s]+/).map(x => x.trim()).filter(Boolean);
       await api('/api/skills', {
         method: 'PUT',
         body: JSON.stringify({
           id,
           name: document.getElementById('skName').value.trim() || id,
           desc: document.getElementById('skDesc').value.trim(),
+          genres: splitList(document.getElementById('skGenres').value),
+          tags: splitList(document.getElementById('skTags').value),
           rules_markdown: document.getElementById('skRules').value.trim(),
         }),
       });

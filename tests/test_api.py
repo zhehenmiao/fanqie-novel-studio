@@ -949,8 +949,39 @@ def test_skill_2_0_global_rules_and_existing_book_rebind(client: TestClient, mon
     assert "中式民俗悬疑" in pack["skill_rules"]
     assert "自定义全站铁律" in pack["system_prompt"]
 
-    # 3. Create + delete custom skill, and test one-click official upgrade endpoint
-    client.put("/api/skills", headers=admin_h, json={"id": "custom_temp_1", "name": "临时流派", "desc": "x", "rules_markdown": "r"})
+    # 3. Create + delete custom skill, test genre filtering & Writing Agent self-binding Primary + Extra Skills!
+    sk_filtered = client.get("/api/skills?genre=规则怪谈", headers=writer_h).json()["items"]
+    assert sk_filtered[0]["matched"] is True
+    assert "规则怪谈" in sk_filtered[0]["genres"]
+
+    # Writing Agent binds primary + extra stacked skill to the existing book itself!
+    bind_res = client.patch(
+        f"/api/agent/books/{bid}",
+        headers=writer_h,
+        json={
+            "skill_preset_id": "fanqie_infinite_folklore",
+            "extra_skill_ids": ["fanqie_short_drama_revenge", "fanqie_rules_horror"],
+        },
+    )
+    assert bind_res.status_code == 200
+    assert bind_res.json()["item"]["extra_skill_ids"] == ["fanqie_short_drama_revenge", "fanqie_rules_horror"]
+
+    pack_stacked = client.get(f"/api/agent/writing-pack/{ch_id}", headers=writer_h).json()
+    assert pack_stacked["applied_skill_ids"] == [
+        "fanqie_infinite_folklore",
+        "fanqie_short_drama_revenge",
+        "fanqie_rules_horror",
+    ]
+    assert "自定义全站铁律" in pack_stacked["skill_rules"]
+    assert "中式民俗悬疑" in pack_stacked["skill_rules"]
+    assert "短剧化高反转" in pack_stacked["skill_rules"]
+    assert "纸条规则具象化" in pack_stacked["skill_rules"]
+
+    client.put(
+        "/api/skills",
+        headers=admin_h,
+        json={"id": "custom_temp_1", "name": "临时流派", "desc": "x", "genres": ["都市脑洞"], "tags": ["测试"], "rules_markdown": "r"},
+    )
     assert client.delete("/api/skills/custom_temp_1", headers=admin_h).status_code == 200
     up = client.post("/api/skills/upgrade-defaults", headers=admin_h)
     assert up.status_code == 200 and up.json()["count"] >= 10

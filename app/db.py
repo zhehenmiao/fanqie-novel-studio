@@ -233,6 +233,14 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE books ADD COLUMN min_words_per_chapter INTEGER NOT NULL DEFAULT 0")
         if "max_words_per_chapter" not in bk_cols:
             conn.execute("ALTER TABLE books ADD COLUMN max_words_per_chapter INTEGER NOT NULL DEFAULT 0")
+        if "extra_skill_ids" not in bk_cols:
+            conn.execute("ALTER TABLE books ADD COLUMN extra_skill_ids TEXT NOT NULL DEFAULT '[]'")
+
+        sk_cols = {r[1] for r in conn.execute("PRAGMA table_info(skill_presets)").fetchall()}
+        if "genres" not in sk_cols:
+            conn.execute("ALTER TABLE skill_presets ADD COLUMN genres TEXT NOT NULL DEFAULT '[]'")
+        if "tags" not in sk_cols:
+            conn.execute("ALTER TABLE skill_presets ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
 
         fs_cols = {r[1] for r in conn.execute("PRAGMA table_info(foreshadows)").fetchall()}
         if "last_touched_chapter" not in fs_cols:
@@ -248,8 +256,16 @@ def init_db(db_path: Optional[str] = None) -> None:
             exists = conn.execute("SELECT 1 FROM skill_presets WHERE id = ?", (preset["id"],)).fetchone()
             if not exists:
                 conn.execute(
-                    "INSERT INTO skill_presets (id, name, desc, rules_markdown, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    (preset["id"], preset["name"], preset["desc"], preset["rules_markdown"], ts),
+                    "INSERT INTO skill_presets (id, name, desc, rules_markdown, genres, tags, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        preset["id"],
+                        preset["name"],
+                        preset["desc"],
+                        preset["rules_markdown"],
+                        json.dumps(preset.get("genres") or [], ensure_ascii=False),
+                        json.dumps(preset.get("tags") or [], ensure_ascii=False),
+                        ts,
+                    ),
                 )
 
 
@@ -316,36 +332,55 @@ def list_task_logs(limit: int = 30, db_path: Optional[str] = None) -> List[Dict[
 # ---------- Skill Presets ----------
 
 
+def _skill_row(row: sqlite3.Row) -> Dict[str, Any]:
+    d = dict(row)
+    d["genres"] = _json_loads(d.get("genres"), [])
+    d["tags"] = _json_loads(d.get("tags"), [])
+    return d
+
+
 def list_skill_presets(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
     with get_conn(db_path) as conn:
         rows = conn.execute("SELECT * FROM skill_presets ORDER BY rowid ASC").fetchall()
-        return [dict(r) for r in rows]
+        return [_skill_row(r) for r in rows]
 
 
 def get_skill_preset(preset_id: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     with get_conn(db_path) as conn:
         row = conn.execute("SELECT * FROM skill_presets WHERE id = ?", (preset_id,)).fetchone()
-        return dict(row) if row else None
+        return _skill_row(row) if row else None
 
 
 def upsert_skill_preset(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     ts = now_iso()
     pid = str(data["id"]).strip()
+    genres = [str(g).strip() for g in (data.get("genres") or []) if str(g).strip()]
+    tags = [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()]
     with get_conn(db_path) as conn:
         conn.execute(
             """
-            INSERT INTO skill_presets (id, name, desc, rules_markdown, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO skill_presets (id, name, desc, rules_markdown, genres, tags, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 desc = excluded.desc,
                 rules_markdown = excluded.rules_markdown,
+                genres = excluded.genres,
+                tags = excluded.tags,
                 updated_at = excluded.updated_at
             """,
-            (pid, str(data.get("name") or pid).strip(), str(data.get("desc") or "").strip(), str(data.get("rules_markdown") or "").strip(), ts),
+            (
+                pid,
+                str(data.get("name") or pid).strip(),
+                str(data.get("desc") or "").strip(),
+                str(data.get("rules_markdown") or "").strip(),
+                json.dumps(genres, ensure_ascii=False),
+                json.dumps(tags, ensure_ascii=False),
+                ts,
+            ),
         )
         row = conn.execute("SELECT * FROM skill_presets WHERE id = ?", (pid,)).fetchone()
-        return dict(row)
+        return _skill_row(row)
 
 
 def delete_skill_preset(preset_id: str, db_path: Optional[str] = None) -> bool:
@@ -354,21 +389,31 @@ def delete_skill_preset(preset_id: str, db_path: Optional[str] = None) -> bool:
 
 
 def upgrade_default_skill_presets(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Refresh/insert all built-in official Fanqie 2.0 skill presets while keeping custom user skills intact."""
+    """Refresh/insert all built-in official Fanqie 2.0 skill presets (including genres & tags) while keeping custom skills intact."""
     ts = now_iso()
     with get_conn(db_path) as conn:
         for preset in DEFAULT_SKILL_PRESETS:
             conn.execute(
                 """
-                INSERT INTO skill_presets (id, name, desc, rules_markdown, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO skill_presets (id, name, desc, rules_markdown, genres, tags, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     desc = excluded.desc,
                     rules_markdown = excluded.rules_markdown,
+                    genres = excluded.genres,
+                    tags = excluded.tags,
                     updated_at = excluded.updated_at
                 """,
-                (preset["id"], preset["name"], preset["desc"], preset["rules_markdown"], ts),
+                (
+                    preset["id"],
+                    preset["name"],
+                    preset["desc"],
+                    preset["rules_markdown"],
+                    json.dumps(preset.get("genres") or [], ensure_ascii=False),
+                    json.dumps(preset.get("tags") or [], ensure_ascii=False),
+                    ts,
+                ),
             )
     return list_skill_presets(db_path=db_path)
 
@@ -380,6 +425,7 @@ def _book_row(row: sqlite3.Row) -> Dict[str, Any]:
     d = dict(row)
     d["alt_titles"] = _json_loads(d.get("alt_titles"), [])
     d["tags"] = _json_loads(d.get("tags"), [])
+    d["extra_skill_ids"] = _json_loads(d.get("extra_skill_ids"), [])
     d["paused"] = bool(d.get("paused", 0))
     d["priority"] = int(d.get("priority") or 5)
     d["daily_target_chapters"] = int(d.get("daily_target_chapters") or 2)
@@ -391,16 +437,17 @@ def _book_row(row: sqlite3.Row) -> Dict[str, Any]:
 
 def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     ts = now_iso()
+    extra_skills = [str(x).strip() for x in (data.get("extra_skill_ids") or []) if str(x).strip()][:5]
     with get_conn(db_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO books (
-                title, alt_titles, mode, genre, skill_preset_id, meme_intensity,
+                title, alt_titles, mode, genre, skill_preset_id, extra_skill_ids, meme_intensity,
                 meme_cooldown_chapters, target_words_per_chapter, min_words_per_chapter, max_words_per_chapter,
                 blurb, tags, premise, story_bible, golden_three_eval, cover_url, cover_style,
                 status, priority, daily_target_chapters, min_buffer_chapters, paused,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(data.get("title") or "未命名新作").strip()[:60],
@@ -408,6 +455,7 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
                 str(data.get("mode") or "serial"),
                 str(data.get("genre") or "都市脑洞"),
                 str(data.get("skill_preset_id") or "fanqie_brainhole"),
+                json.dumps(extra_skills, ensure_ascii=False),
                 str(data.get("meme_intensity") or "medium"),
                 max(0, min(100, int(data.get("meme_cooldown_chapters", 15)))),
                 max(800, min(8000, int(data.get("target_words_per_chapter", 2300)))),
@@ -482,7 +530,7 @@ def get_book(book_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, 
 
 def update_book(book_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     allowed = {
-        "title", "alt_titles", "mode", "genre", "skill_preset_id", "meme_intensity",
+        "title", "alt_titles", "mode", "genre", "skill_preset_id", "extra_skill_ids", "meme_intensity",
         "meme_cooldown_chapters", "target_words_per_chapter", "min_words_per_chapter", "max_words_per_chapter",
         "blurb", "tags", "premise", "story_bible", "golden_three_eval", "cover_url", "cover_style", "status",
         "priority", "daily_target_chapters", "min_buffer_chapters", "paused",
@@ -492,7 +540,7 @@ def update_book(book_id: int, patch: Dict[str, Any], db_path: Optional[str] = No
     for k, v in patch.items():
         if k not in allowed or v is None:
             continue
-        if k in ("alt_titles", "tags"):
+        if k in ("alt_titles", "tags", "extra_skill_ids"):
             v = json.dumps(v, ensure_ascii=False)
         elif k == "paused":
             v = 1 if v else 0

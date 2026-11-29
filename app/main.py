@@ -367,6 +367,8 @@ class SkillUpsertReq(BaseModel):
     name: str = Field(..., min_length=1, max_length=60)
     desc: str = ""
     rules_markdown: str = ""
+    genres: List[str] = Field(default_factory=list)
+    tags: List[str] = Field(default_factory=list)
 
 
 def _get_global_writing_rules() -> str:
@@ -376,12 +378,27 @@ def _get_global_writing_rules() -> str:
     return DEFAULT_GLOBAL_WRITING_RULES.strip()
 
 
-def _compose_skill_rules(skill_preset_id: str) -> str:
-    """Layer global house style rules + the book's specific Skill preset so upgrades immediately apply to existing books."""
+def _compose_skill_rules(
+    skill_preset_id: str,
+    extra_skill_ids: Optional[List[str]] = None,
+) -> str:
+    """3-layer non-overwriting Skill composition: Global House Style + Primary Book Skill + Extra Stacked Skills."""
+    parts: List[str] = []
     global_rules = _get_global_writing_rules()
-    preset = get_skill_preset(skill_preset_id)
-    specific = str(preset["rules_markdown"] or "").strip() if preset else ""
-    parts = [p for p in (global_rules, specific) if p]
+    if global_rules:
+        parts.append(global_rules)
+
+    ordered_ids: List[str] = []
+    for sid in [skill_preset_id, *(extra_skill_ids or [])]:
+        s = str(sid or "").strip()
+        if s and s not in ordered_ids:
+            ordered_ids.append(s)
+
+    for idx, sid in enumerate(ordered_ids):
+        preset = get_skill_preset(sid)
+        if preset and str(preset.get("rules_markdown") or "").strip():
+            prefix = "【主赛道 Skill】" if idx == 0 else f"【附加叠加 Skill #{idx}：{preset.get('name', sid)}】"
+            parts.append(f"{prefix}\n{preset['rules_markdown'].strip()}")
     return "\n\n".join(parts)
 
 
@@ -400,6 +417,7 @@ class BookCreateReq(BaseModel):
     mode: str = "serial"
     genre: str = "都市脑洞"
     skill_preset_id: str = "fanqie_brainhole"
+    extra_skill_ids: List[str] = Field(default_factory=list)
     meme_intensity: str = "medium"
     meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
     target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
@@ -422,6 +440,7 @@ class BookUpdateReq(BaseModel):
     mode: Optional[str] = None
     genre: Optional[str] = None
     skill_preset_id: Optional[str] = None
+    extra_skill_ids: Optional[List[str]] = None
     meme_intensity: Optional[str] = None
     meme_cooldown_chapters: Optional[int] = Field(default=None, ge=0, le=100)
     target_words_per_chapter: Optional[int] = Field(default=None, ge=1000, le=5000)
@@ -579,6 +598,7 @@ class AgentBookInitReq(BaseModel):
     mode: str = "serial"
     genre: str = "都市脑洞"
     skill_preset_id: str = "fanqie_brainhole"
+    extra_skill_ids: List[str] = Field(default_factory=list)
     meme_intensity: str = "medium"
     meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
     target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
@@ -771,8 +791,14 @@ def test_meme_kb():
 
 
 @app.get("/api/skills", dependencies=[Depends(verify_read_auth)])
-def get_skills():
-    return {"items": list_skill_presets(), "global_writing_rules": _get_global_writing_rules()}
+def get_skills(genre: str = Query(default="", description="可选：按书本题材筛选并优先排序匹配的 Skill")):
+    items = list_skill_presets()
+    g = genre.strip()
+    if g:
+        for it in items:
+            it["matched"] = g in (it.get("genres") or []) or any(g in x or x in g for x in (it.get("genres") or []))
+        items.sort(key=lambda x: (not x.get("matched", False)))
+    return {"items": items, "global_writing_rules": _get_global_writing_rules()}
 
 
 @app.put("/api/skills/global-rules", dependencies=[Depends(verify_admin_auth)])
@@ -1104,7 +1130,7 @@ def expand_outlines(book_id: int, req: OutlineExpandReq, bg: BackgroundTasks):
         raise HTTPException(status_code=404, detail="未找到该书")
 
     def _job() -> Dict[str, Any]:
-        skill_rules = _compose_skill_rules(book["skill_preset_id"])
+        skill_rules = _compose_skill_rules(book["skill_preset_id"], book.get("extra_skill_ids"))
         items = generate_next_outlines(
             book=book,
             chapters=list_chapters(book_id),
@@ -1231,7 +1257,7 @@ def write_chapter_job(chapter_id: int, req: ChapterWriteReq, bg: BackgroundTasks
         raise HTTPException(status_code=404, detail="未找到所属书籍")
 
     def _job() -> Dict[str, Any]:
-        skill_rules = _compose_skill_rules(book["skill_preset_id"])
+        skill_rules = _compose_skill_rules(book["skill_preset_id"], book.get("extra_skill_ids"))
         chapters = list_chapters(book["id"])
         characters = list_characters(book["id"])
         foreshadows = list_foreshadows(book["id"])
@@ -1321,7 +1347,7 @@ def revise_chapter_job(chapter_id: int, req: ChapterReviseReq, bg: BackgroundTas
     labels = {"polish": "去 AI 味精修", "expand": "细节扩写", "hook": "强化章尾钩子"}
 
     def _job() -> Dict[str, Any]:
-        skill_rules = _compose_skill_rules(book.get("skill_preset_id", ""))
+        skill_rules = _compose_skill_rules(book.get("skill_preset_id", ""), book.get("extra_skill_ids"))
         new_content = revise_chapter_content(
             book=book,
             chapter=ch,
@@ -1406,7 +1432,8 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
     book = get_book(ch["book_id"])
     if not book:
         raise HTTPException(status_code=404, detail="未找到所属书籍")
-    skill_rules = _compose_skill_rules(book["skill_preset_id"])
+    extra_sids = book.get("extra_skill_ids") or []
+    skill_rules = _compose_skill_rules(book["skill_preset_id"], extra_sids)
     chapters = list_chapters(book["id"])
     characters = list_characters(book["id"])
     foreshadows = list_foreshadows(book["id"])
@@ -1450,6 +1477,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "chapter": ch,
         "volumes": volumes,
         "factions": factions,
+        "applied_skill_ids": [book["skill_preset_id"], *[s for s in extra_sids if s != book["skill_preset_id"]]],
         "skill_rules": skill_rules,
         "memory_context": prompts["memory_context"],
         "pacing_alerts": pacing["pacing_alerts"],
@@ -1474,6 +1502,7 @@ def agent_create_book(req: AgentBookInitReq):
             "mode": req.mode,
             "genre": req.genre,
             "skill_preset_id": req.skill_preset_id,
+            "extra_skill_ids": req.extra_skill_ids,
             "meme_intensity": req.meme_intensity,
             "meme_cooldown_chapters": req.meme_cooldown_chapters,
             "target_words_per_chapter": req.target_words_per_chapter,
