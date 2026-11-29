@@ -1,7 +1,10 @@
 """Bridge to the existing meme-kb service (GET /api/memes).
 
-Pulls genre-matched & scene-matched memes in real time with book-level cooldown
-so webnovel chapters stay fresh, funny, and contextually grounded.
+Pulls genre-matched & scene-matched memes in real time with:
+1. Book-level hard cooldown (last N chapters of this book)
+2. Matrix-wide cross-book soft cooldown (demotes memes used in OTHER books over the last 4 days)
+3. Genre relevance scoring (prevents ACG/niche mismatch & raw long news headlines dominating fiction)
+4. Intensity-aware candidate pool floor (medium >= 8, heavy >= 12)
 """
 
 import logging
@@ -10,20 +13,32 @@ from typing import Any, Dict, List, Optional, Set
 import httpx
 
 from app.config import GENRE_TO_MEME_GENRE, settings
-from app.db import get_all_app_settings, get_book_recent_used_memes
+from app.db import get_all_app_settings, get_book_recent_used_memes, get_matrix_recent_used_memes
 
 logger = logging.getLogger(__name__)
 
-# Minimal built-in fallback memes if meme-kb is temporarily unreachable
+INTENSITY_MIN_POOL = {"off": 0, "light": 6, "medium": 10, "heavy": 14}
+
+# Rich genre-tagged built-in fallback memes (used if meme-kb is unreachable or pool < intensity floor)
 FALLBACK_MEMES: List[Dict[str, Any]] = [
-    {"term": "草台班子", "meaning": "表面看着高大上，其实内部全靠硬撑糊弄", "example_dialogue": "合着这偌大宗门也是个草台班子？", "source_type": "classic"},
-    {"term": "精神状态遥遥领先", "meaning": "面对离谱事件反而笑出声、彻底放飞自我", "example_dialogue": "打完这顿，我的精神状态已经遥遥领先了。", "source_type": "classic"},
-    {"term": "尊嘟假嘟", "meaning": "真的假的，略带沙雕质疑语气", "example_dialogue": "你管这叫炼气期？尊嘟假嘟？", "source_type": "classic"},
-    {"term": "主打一个已读乱回", "meaning": "完全不按常理接茬，气死对面", "example_dialogue": "反派放完狠话，他主打一个已读乱回。", "source_type": "classic"},
-    {"term": "汗流浃背了吧老弟", "meaning": "当面拆穿对手装逼或破防瞬间", "example_dialogue": "刚才不是很狂吗？汗流浃背了吧老弟。", "source_type": "classic"},
-    {"term": "班味太重", "meaning": "满身打工人疲惫感与职场条件反射", "example_dialogue": "穿越到修仙界怎么还这么班味重！", "source_type": "classic"},
-    {"term": "这很难评", "meaning": "离谱到无力吐槽的优雅委婉说法", "example_dialogue": "长老这波操作，说实话这很难评。", "source_type": "classic"},
-    {"term": "你礼貌吗", "meaning": "面对离谱要求或神补刀的反问", "example_dialogue": "刚入门就让我单挑元婴老祖，你礼貌吗？", "source_type": "classic"},
+    {"term": "草台班子", "meaning": "表面看着高大上，其实内部全靠硬撑糊弄", "example_dialogue": "合着这偌大宗门也是个草台班子？", "source_type": "classic", "genre_tags": ["全题材通用", "都市职场", "修仙玄幻"]},
+    {"term": "精神状态遥遥领先", "meaning": "面对离谱事件反而笑出声、彻底放飞自我", "example_dialogue": "打完这顿，我的精神状态已经遥遥领先了。", "source_type": "classic", "genre_tags": ["全题材通用", "都市职场"]},
+    {"term": "尊嘟假嘟", "meaning": "真的假的，略带沙雕质疑语气", "example_dialogue": "你管这叫炼气期？尊嘟假嘟？", "source_type": "classic", "genre_tags": ["全题材通用", "校园二次元"]},
+    {"term": "主打一个已读乱回", "meaning": "完全不按常理接茬，气死对面", "example_dialogue": "反派放完狠话，他主打一个已读乱回。", "source_type": "classic", "genre_tags": ["全题材通用", "都市职场"]},
+    {"term": "汗流浃背了吧老弟", "meaning": "当面拆穿对手装逼或破防瞬间", "example_dialogue": "刚才不是很狂吗？汗流浃背了吧老弟。", "source_type": "classic", "genre_tags": ["全题材通用", "修仙玄幻", "末世爽剧"]},
+    {"term": "班味太重", "meaning": "满身打工人疲惫感与职场条件反射", "example_dialogue": "穿越到修仙界怎么还这么班味重！", "source_type": "classic", "genre_tags": ["都市职场", "修仙玄幻"]},
+    {"term": "这很难评", "meaning": "离谱到无力吐槽的优雅委婉说法", "example_dialogue": "长老这波操作，说实话这很难评。", "source_type": "classic", "genre_tags": ["全题材通用"]},
+    {"term": "你礼貌吗", "meaning": "面对离谱要求或神补刀的反问", "example_dialogue": "刚入门就让我单挑元婴老祖，你礼貌吗？", "source_type": "classic", "genre_tags": ["全题材通用"]},
+    {"term": "画大饼", "meaning": "领导/高层空口许诺画虚无蓝图骗人卖命", "example_dialogue": "这饼画得比宗门护山大阵还圆。", "source_type": "classic", "genre_tags": ["都市职场", "修仙玄幻"]},
+    {"term": "反向画饼", "meaning": "下属反过来给老板/长老画更大更虚的饼", "example_dialogue": "只要长老先批十万灵石，明年我带你飞升！", "source_type": "classic", "genre_tags": ["都市职场", "修仙玄幻"]},
+    {"term": "格局打开", "meaning": "跳出常规思路或用离谱脑回路碾压全场", "example_dialogue": "拿灵石砸人算什么，拿劳动法砸才叫格局打开。", "source_type": "classic", "genre_tags": ["全题材通用", "都市职场"]},
+    {"term": "纯纯大冤种", "meaning": "干最多活背最大锅还一无所获的倒霉蛋", "example_dialogue": "谁爱当这个大冤种谁当去，反正我不伺候。", "source_type": "classic", "genre_tags": ["全题材通用"]},
+    {"term": "cpu我呢", "meaning": "指对方试图用洗脑/PUA话术精神控制自己", "example_dialogue": "别拿那套宗门荣誉来CPU我，先结灵石。", "source_type": "classic", "genre_tags": ["都市职场", "全题材通用"]},
+    {"term": "包的", "meaning": "绝对稳了、包在我身上的自信口癖", "example_dialogue": "这波打脸稳不稳？那必须是包的。", "source_type": "classic", "genre_tags": ["全题材通用"]},
+    {"term": "硬控三秒", "meaning": "一句话或一幕离谱场面让人当场石化愣住", "example_dialogue": "长老被他一句算时薪直接硬控了三秒。", "source_type": "classic", "genre_tags": ["全题材通用", "修仙玄幻", "末世爽剧"]},
+    {"term": "红温破防", "meaning": "被精准戳中痛点气到满脸通红失去理智", "example_dialogue": "王执事瞬间红温，手里的戒尺差点捏断。", "source_type": "classic", "genre_tags": ["全题材通用", "修仙玄幻", "都市职场"]},
+    {"term": "怎么不算呢", "meaning": "理直气壮把歪理说得合情合理的神转折", "example_dialogue": "把诡异BOSS劝退去考编，怎么不算渡化呢？", "source_type": "classic", "genre_tags": ["全题材通用"]},
+    {"term": "情绪价值拉满", "meaning": "极其会哄人或反讽对方把自己气笑", "example_dialogue": "反派临死前还在帮我叠buff，情绪价值直接拉满。", "source_type": "classic", "genre_tags": ["都市职场", "古风宫斗", "全题材通用"]},
 ]
 
 
@@ -59,6 +74,48 @@ def test_meme_kb_connection(db_path: Optional[str] = None) -> Dict[str, Any]:
         return {"ok": False, "message": f"连接 meme-kb 失败：{e}"}
 
 
+def _score_meme_candidate(
+    m: Dict[str, Any],
+    meme_genre: str,
+    scenes_set: Set[str],
+    matrix_soft_cooled: Set[str],
+) -> float:
+    term = str(m.get("term") or "").strip()
+    m_genres = set(m.get("genre_tags") or [])
+    m_scenes = set(m.get("scene_tags") or [])
+    src_type = str(m.get("source_type") or "classic")
+
+    score = 10.0
+    # 1. Genre relevance: strongly prefer exact genre or universal; demote mismatched niche genres (e.g. ACG in urban/xianxia)
+    if meme_genre in m_genres:
+        score += 32.0
+    elif "全题材通用" in m_genres or not m_genres:
+        score += 16.0
+    else:
+        score -= 24.0
+
+    # 2. Scene tag relevance
+    if scenes_set and (scenes_set & m_scenes):
+        score += 20.0
+
+    # 3. Prefer concise usable idioms/memes over raw long trending news headlines
+    if src_type == "trending":
+        if len(term) <= 9:
+            score += 10.0
+        elif len(term) >= 12:
+            score -= 18.0
+    else:
+        score += 6.0
+
+    # 4. Matrix cross-book soft cooldown (demote memes already used in OTHER books over the last 4 days)
+    if term in matrix_soft_cooled:
+        score -= 36.0
+
+    # 5. Mild jitter for cross-chapter diversity
+    score += random.uniform(0.0, 6.5)
+    return score
+
+
 def fetch_memes_for_chapter(
     book_id: int,
     genre: str,
@@ -67,9 +124,16 @@ def fetch_memes_for_chapter(
     cooldown_chapters: int = 15,
     current_chapter_no: int = 0,
     limit: int = 14,
+    meme_intensity: str = "medium",
     db_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Fetch fresh, genre+scene matched memes from meme-kb while excluding recently used memes in this book."""
+    """Fetch genre+scene matched memes with book hard-cooldown, matrix soft-cooldown & intensity pool floor."""
+    if meme_intensity == "off":
+        return {"source": "off", "cooled_count": 0, "matrix_soft_cooled_count": 0, "items": []}
+
+    min_pool = INTENSITY_MIN_POOL.get(meme_intensity, 10)
+    eff_limit = max(limit, min_pool)
+
     cfg = get_runtime_meme_kb_config(db_path=db_path)
     cooled: Set[str] = get_book_recent_used_memes(
         book_id=book_id,
@@ -77,8 +141,14 @@ def fetch_memes_for_chapter(
         exclude_chapter_no=current_chapter_no,
         db_path=db_path,
     )
+    matrix_soft_cooled: Set[str] = get_matrix_recent_used_memes(
+        exclude_book_id=book_id,
+        days=4,
+        db_path=db_path,
+    )
     meme_genre = GENRE_TO_MEME_GENRE.get(genre, "全题材通用")
     scenes = [s for s in (scene_tags or []) if s][:2]
+    scenes_set = set(scenes)
 
     candidates: List[Dict[str, Any]] = []
     source = "fallback"
@@ -92,7 +162,7 @@ def fetch_memes_for_chapter(
                     for sc in scenes:
                         r = client.get(
                             f"{cfg['url']}/api/memes",
-                            params={"genre": meme_genre, "scene": sc, "limit": 16},
+                            params={"genre": meme_genre, "scene": sc, "limit": 18},
                             headers=hdrs,
                         )
                         if r.status_code == 200:
@@ -102,16 +172,17 @@ def fetch_memes_for_chapter(
                 if query.strip():
                     r = client.get(
                         f"{cfg['url']}/api/memes",
-                        params={"q": query.strip()[:24], "limit": 10},
+                        params={"q": query.strip()[:24], "limit": 12},
                         headers=hdrs,
                     )
                     if r.status_code == 200:
                         candidates.extend(r.json().get("items") or [])
                         source = "meme-kb"
-                # 3. Fresh trending memes + general genre memes
+                # 3. Genre pool + universal classic pool + modest trending pool
                 for params in (
-                    {"source_type": "trending", "limit": 12},
-                    {"genre": meme_genre, "limit": 24},
+                    {"genre": meme_genre, "limit": 28},
+                    {"genre": "全题材通用", "limit": 24},
+                    {"source_type": "trending", "limit": 10},
                 ):
                     r = client.get(f"{cfg['url']}/api/memes", params=params, headers=hdrs)
                     if r.status_code == 200:
@@ -120,51 +191,61 @@ def fetch_memes_for_chapter(
         except Exception as e:
             logger.warning("meme-kb fetch failed, using fallback memes: %s", e)
 
-    if not candidates:
-        candidates = list(FALLBACK_MEMES)
-        source = "fallback"
-
-    # Deduplicate & filter cooled memes, adding mild randomization for classic pool diversity
+    # Deduplicate & filter book-cooled memes
     seen: Set[str] = set()
     fresh: List[Dict[str, Any]] = []
-    for m in candidates:
-        term = str(m.get("term") or "").strip()
-        if not term or term in seen or term in cooled:
-            continue
-        seen.add(term)
-        fresh.append(
-            {
-                "term": term,
-                "meaning": str(m.get("meaning") or "").strip()[:160],
-                "example_dialogue": str(m.get("example_dialogue") or "").strip()[:160],
-                "source_type": str(m.get("source_type") or "classic"),
-                "scene_tags": m.get("scene_tags") or [],
-            }
-        )
 
-    # Keep top trending first, shuffle the rest slightly so chapters don't always get the same top 10
-    trending_part = [m for m in fresh if m["source_type"] == "trending"][:5]
-    classic_part = [m for m in fresh if m["source_type"] != "trending"]
-    if len(classic_part) > limit:
-        random.shuffle(classic_part)
-    picked = (trending_part + classic_part)[:limit]
+    def _ingest(pool: List[Dict[str, Any]]) -> None:
+        for m in pool:
+            term = str(m.get("term") or "").strip()
+            if not term or term in seen or term in cooled:
+                continue
+            seen.add(term)
+            fresh.append(
+                {
+                    "term": term,
+                    "meaning": str(m.get("meaning") or "").strip()[:160],
+                    "example_dialogue": str(m.get("example_dialogue") or "").strip()[:160],
+                    "source_type": str(m.get("source_type") or "classic"),
+                    "genre_tags": list(m.get("genre_tags") or []),
+                    "scene_tags": list(m.get("scene_tags") or []),
+                    "cross_book_recent": term in matrix_soft_cooled,
+                }
+            )
+
+    _ingest(candidates)
+    # Guarantee minimum candidate pool for medium/heavy intensity using genre-tagged built-in classics
+    if len(fresh) < min_pool:
+        _ingest(FALLBACK_MEMES)
+
+    scored = sorted(
+        fresh,
+        key=lambda m: _score_meme_candidate(m, meme_genre, scenes_set, matrix_soft_cooled),
+        reverse=True,
+    )
+    picked = scored[:eff_limit]
 
     # Graceful fallback if every single meme happened to be cooled
-    if not picked and candidates:
+    if not picked and (candidates or FALLBACK_MEMES):
+        base = candidates or FALLBACK_MEMES
         picked = [
             {
                 "term": str(m.get("term") or ""),
                 "meaning": str(m.get("meaning") or "")[:160],
                 "example_dialogue": str(m.get("example_dialogue") or "")[:160],
                 "source_type": str(m.get("source_type") or "classic"),
-                "scene_tags": m.get("scene_tags") or [],
+                "genre_tags": list(m.get("genre_tags") or []),
+                "scene_tags": list(m.get("scene_tags") or []),
+                "cross_book_recent": False,
             }
-            for m in candidates[:limit]
+            for m in base[:eff_limit]
             if m.get("term")
         ]
 
     return {
         "source": source,
         "cooled_count": len(cooled),
+        "matrix_soft_cooled_count": len(matrix_soft_cooled),
+        "min_pool_target": min_pool,
         "items": picked,
     }

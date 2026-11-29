@@ -143,7 +143,7 @@ def test_full_fanqie_workflow_wizard_meme_bridge_write_sync_revise_and_agent_que
         "王执事背着手站在柴房门口，唾沫横飞地画着大饼。\n\n"
         "“陈默啊，宗门不会亏待努力的弟子，今晚这三千斤灵木劈完，明年大比说不定有你的名额！”\n\n"
         "陈默低头看了看自己磨出血泡的手掌，心底直接笑出声：合着这修仙大宗也是个草台班子？\n\n"
-        + (varied_blocks * 12)
+        + (varied_blocks * 14)
         + "就在王执事暴怒拍出一掌的瞬间，陈默胸口那枚黑玉佩骤然烫得吓人，一道金色弹幕轰然炸开在半空——\n\n"
         "“叮！检测到高浓度画饼，宿主成功触发暴击，修为直升炼气三层！”"
     )
@@ -469,9 +469,17 @@ def test_dual_agent_rbac_isolation_factions_volumes_and_banned_names(client: Tes
     ch_id = pack["chapter"]["id"]
 
     # 4. Publishing Agent CANNOT submit chapters (401); Writing Agent CAN submit & update faction state!
-    body_text = "夕阳西斜，沈砚准点把锄头往田埂上一插，拍了拍手上的灵土。\n\n" + (
-        "周严脸色铁青地冲过来大喊加练，沈砚反手掏出宗门律令逐条朗读，把周围几十名杂役看得目瞪口呆。\n\n" * 48
-    ) + "下一秒，一道璀璨金光轰然砸落在灵田中央——"
+    varied_xianxia = (
+        "周严脸色铁青地冲过来大喊加练，手里那根紫竹戒尺敲得田埂石头砰砰作响。\n\n"
+        "沈砚慢悠悠从袖兜里掏出宗门律令，照着条款一条条大声念了出来，连夜班补贴灵石都没漏。\n\n"
+        "田埂边几十名外门杂役先是目瞪口呆，紧接着有人没忍住噗嗤笑出声，场面彻底失控。\n\n"
+        "“都给我闭嘴！谁再起哄，本月灵米全扣！”咆哮声回荡在灵田上空，却压不住众人的议论。\n\n"
+    )
+    body_text = (
+        "夕阳西斜，沈砚准点把锄头往田埂上一插，拍了拍手上的灵土。\n\n"
+        + (varied_xianxia * 14)
+        + "下一秒，一道璀璨金光轰然砸落在灵田中央——"
+    )
 
     assert (
         client.post(f"/api/agent/submit-chapter/{ch_id}", headers=pub_h, json={"content": body_text, "status": "ready"}).status_code
@@ -715,6 +723,146 @@ def test_toggleable_agent_permissions_and_newly_opened_writer_endpoints(client: 
     assert client.delete(f"/api/foreshadows/{fs_id}", headers=writer_h).status_code == 200
     # Publisher mark-published is now blocked with 403 when unchecked!
     assert client.post(f"/api/chapters/{ch_id}/mark-published", headers=pub_h, json={"published_url": "x"}).status_code == 403
+
+
+def test_p0_p1_p2_production_upgrades(client: TestClient, monkeypatch):
+    from app import meme_bridge
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_prod_p012"})
+    writer_h = {"Authorization": "Bearer fnw_prod_p012"}
+
+    # P0-1 + P0-2 + P0-3: Book with custom strict word bounds (2200~2450), planned_resolve_chapter=45, and initial timeline_events using `story_time`!
+    created = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "生产级门禁测试书",
+            "genre": "都市脑洞",
+            "meme_intensity": "heavy",
+            "target_words_per_chapter": 2300,
+            "min_words_per_chapter": 2200,
+            "max_words_per_chapter": 2450,
+            "foreshadows": [
+                {
+                    "title": "星曜旧工牌暗码",
+                    "details": "表哥三年前留下的工牌藏着密钥",
+                    "planted_chapter": 1,
+                    "planned_resolve_chapter": 45,
+                    "priority": "high",
+                }
+            ],
+            "timeline_events": [
+                {
+                    "chapter_no": 1,
+                    "story_time": "入职第一天傍晚",
+                    "reader_known": "主角拿到一张旧工牌",
+                    "author_truth": "这张工牌拥有最高机房权限",
+                    "revealed": False,
+                }
+            ],
+            "chapters": [
+                {"chapter_no": 1, "title": "第一章"},
+                {"chapter_no": 12, "title": "第十二章"},
+            ],
+        },
+    ).json()
+    bid = created["book"]["id"]
+    ch1_id = created["chapters"][0]["id"]
+    ch12_id = created["chapters"][1]["id"]
+    fs_id = created["foreshadows"][0]["id"]
+
+    # Verify P0-3: initial timeline_events saved AND `story_time` mapped cleanly to `in_world_time`!
+    assert len(created["timeline_events"]) == 1
+    assert created["timeline_events"][0]["in_world_time"] == "入职第一天傍晚"
+
+    # Verify P1-4: heavy intensity guarantees >= 12 candidate memes even when offline/fallback!
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
+    pack12 = client.get(f"/api/agent/writing-pack/{ch12_id}", headers=writer_h).json()
+    assert len(pack12["memes"]) >= 12
+    # P0-2: Before touching, Ch 12 (planned=45, far away) gives gentle "伏笔推进提醒" + "严禁提前揭晓真相"!
+    assert any("伏笔推进提醒" in a and "严禁提前揭晓真相" in a for a in pack12["pacing_alerts"])
+    # P2-7: Only 2 outline chapters -> outline_warning is triggered!
+    assert "🟠" in pack12["outline_warning"]
+
+    # Verify P0-1 + P1-5: 2658-char chapter exceeds max=2450 -> dry_run catches exact delta & unverified meme WITHOUT mutating DB!
+    too_long_block = (
+        "电梯门叮的一声打开，走廊里冷白色的灯管照得地砖发亮。\n\n"
+        "顾川低头翻着手里那张泛黄的旧工牌，眉头都没抬一下就走过前台。\n\n"
+        "茶水间里几个老员工正小声嘀咕着绩效考核的事，见他过来瞬间住了嘴。\n\n"
+        "“新来的，总监让你把去年的报销单全核一遍。”领头的男同事甩过来一摞厚文件夹。\n\n"
+    )
+    too_long_prose = (too_long_block * 22) + "下一秒，旧工牌背面忽然透出一行幽蓝微光！"
+    dry = client.post(
+        f"/api/agent/submit-chapter/{ch1_id}",
+        headers=writer_h,
+        json={
+            "content": too_long_prose,
+            "used_meme_terms": ["根本没出现在正文里的假梗"],
+            "status": "ready",
+            "dry_run": True,
+        },
+    ).json()
+    assert dry["dry_run"] is True
+    assert dry["would_pass_ready"] is False
+    assert any("超出上限 2450 字" in iss for iss in dry["quality_report"]["issues"])
+    assert "根本没出现在正文里的假梗" in dry["quality_report"]["unverified_memes"]
+    # Confirm dry_run did NOT mutate DB chapter content!
+    assert client.get(f"/api/books/{bid}", headers=admin_h).json()["chapters"][0]["word_count"] == 0
+
+    # Verify P0-1 Hard `ready` Gate + P1-5 Draft Non-Writeback: submitting non-green with status="ready" force-downgrades to draft & defers state!
+    forced = client.post(
+        f"/api/agent/submit-chapter/{ch1_id}",
+        headers=writer_h,
+        json={
+            "content": too_long_prose,
+            "character_updates": [{"name": "不应在草稿入库的临时角色", "role": "配角"}],
+            "status": "ready",
+        },
+    ).json()
+    assert forced["downgraded_to_draft"] is True
+    assert forced["chapter"]["status"] == "draft"
+    assert forced["state_deferred"] is True
+    assert forced["state_applied"]["chars_updated"] == 0
+
+    # Now submit a clean 2280-word chapter with `progressed_foreshadows` & real meme ("草台班子") -> passes green, enters ready, touches foreshadow, & resets 10-ch cooldown!
+    clean_block = (
+        "电梯门叮的一声打开，走廊里冷白色的灯管照得地砖发亮。\n\n"
+        "顾川捏着那张泛黄旧工牌走进茶水间，心底暗笑这部门真是个草台班子。\n\n"
+        "几个老员工正围着咖啡机小声吐槽绩效，瞥见他过来齐刷刷闭了嘴。\n\n"
+        "“新来的，把去年积压的报销单全核一遍。”主管甩过来一摞厚文件夹。\n\n"
+    )
+    clean_prose = (clean_block * 20) + "下一秒，旧工牌背面骤然亮起一行幽蓝数字！"
+    ok_sub = client.post(
+        f"/api/agent/submit-chapter/{ch12_id}",
+        headers=writer_h,
+        json={
+            "content": clean_prose,
+            "used_meme_terms": ["草台班子"],
+            "progressed_foreshadows": [{"id": fs_id, "note": "工牌背面首次亮起幽蓝暗码"}],
+            "timeline_event": {"story_time": "第12章深夜", "reader_known": "工牌发亮", "author_truth": "机房已自动解锁"},
+            "status": "ready",
+        },
+    ).json()
+    assert ok_sub["downgraded_to_draft"] is False
+    assert ok_sub["chapter"]["status"] == "ready"
+    assert ok_sub["quality_report"]["level"] == "green"
+    assert ok_sub["state_applied"]["fs_progressed"] == 1
+    assert ok_sub["state_applied"]["timeline_added"] == 1
+
+    # Verify P0-2 cooldown reset + P2-8 rich SVG curve markers (`fs_touched`, `quality_score`)!
+    detail = client.get(f"/api/books/{bid}", headers=admin_h).json()
+    assert len(detail["pacing"]["overdue_foreshadows"]) == 0
+    ch12_curve = next(x for x in detail["pacing"]["emotion_curve"] if x["chapter_no"] == 12)
+    assert ch12_curve["quality_score"] >= 90
+    assert "星曜旧工牌暗码" in ch12_curve["fs_touched"]
+
+    # Verify P1-4 matrix cross-book soft cooldown detects "草台班子" for ANOTHER book!
+    from app.db import get_matrix_recent_used_memes
+    other_cooled = get_matrix_recent_used_memes(exclude_book_id=bid + 999, days=4)
+    assert "草台班子" in other_cooled
+
 
 
 

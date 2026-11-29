@@ -29,6 +29,7 @@ from app.db import (
     create_timeline_event,
     get_all_app_settings,
     list_foreshadows,
+    touch_foreshadow,
     update_foreshadow,
     upsert_character,
     upsert_faction,
@@ -131,7 +132,7 @@ def analyze_pacing_and_foreshadows(
     foreshadows: List[Dict[str, Any]],
     target_chapter_no: int = 0,
 ) -> Dict[str, Any]:
-    """Build full-book emotion curve and detect flat pacing streaks & overdue open foreshadows."""
+    """Build full-book emotion/quality/foreshadow timeline and detect flat pacing streaks & smart foreshadow reminders."""
     sorted_chs = sorted(chapters, key=lambda c: int(c.get("chapter_no") or 0))
     last_written_no = max(
         (int(c.get("chapter_no") or 0) for c in sorted_chs if str(c.get("content") or "").strip()),
@@ -139,20 +140,49 @@ def analyze_pacing_and_foreshadows(
     )
     is_overview = target_chapter_no <= 0
 
+    # Index foreshadow plant / touch / resolve markers by chapter_no for rich timeline overlay
+    fs_planted_map: Dict[int, List[str]] = {}
+    fs_touched_map: Dict[int, List[str]] = {}
+    fs_resolved_map: Dict[int, List[str]] = {}
+    for f in foreshadows:
+        ft = str(f.get("title") or "").strip()
+        if not ft:
+            continue
+        pc = max(1, int(f.get("planted_chapter") or 1))
+        fs_planted_map.setdefault(pc, []).append(ft)
+        lt = int(f.get("last_touched_chapter") or 0)
+        if lt > 0 and lt != pc:
+            fs_touched_map.setdefault(lt, []).append(ft)
+        for m in re.finditer(r"\[第(\d+)章", str(f.get("progress_notes") or "")):
+            tch = int(m.group(1))
+            if tch != pc and ft not in fs_touched_map.get(tch, []):
+                fs_touched_map.setdefault(tch, []).append(ft)
+        if f.get("status") == "resolved":
+            rc = int(f.get("resolved_chapter") or 0)
+            if rc > 0:
+                fs_resolved_map.setdefault(rc, []).append(ft)
+
     emotion_curve: List[Dict[str, Any]] = []
     for c in sorted_chs:
+        cno = int(c.get("chapter_no") or 0)
         score = int(c.get("emotion_score") or 0)
         if score == 0 and c.get("content"):
             score = estimate_chapter_emotion(c["content"], c.get("scene_tags"))
+        qr = c.get("quality_report") or {}
         emotion_curve.append(
             {
                 "id": c.get("id"),
-                "chapter_no": int(c.get("chapter_no") or 0),
+                "chapter_no": cno,
                 "title": c.get("title") or "",
                 "status": c.get("status") or "outline",
                 "word_count": int(c.get("word_count") or 0),
+                "quality_score": int(qr.get("score") or 0),
+                "quality_level": str(qr.get("level") or ""),
                 "emotion_score": score,
                 "emotion_note": c.get("emotion_note") or "",
+                "fs_planted": fs_planted_map.get(cno, []),
+                "fs_touched": fs_touched_map.get(cno, []),
+                "fs_resolved": fs_resolved_map.get(cno, []),
             }
         )
 
@@ -185,23 +215,52 @@ def analyze_pacing_and_foreshadows(
         if f.get("status") != "open" or ref_for_foreshadow <= 0:
             continue
         planted = max(1, int(f.get("planted_chapter") or 1))
-        age = ref_for_foreshadow - planted
+        last_touch = max(planted, int(f.get("last_touched_chapter") or 0))
+        planned = max(0, int(f.get("planned_resolve_chapter") or 0))
+        since_touch = ref_for_foreshadow - last_touch
         prio = str(f.get("priority") or "normal")
         threshold = 10 if prio == "high" else 18
-        if age >= threshold:
+
+        if planned > 0 and ref_for_foreshadow >= planned - 2:
             overdue_foreshadows.append(
                 {
                     "id": f.get("id"),
                     "title": f.get("title", ""),
                     "details": f.get("details", ""),
                     "planted_chapter": planted,
-                    "age_chapters": age,
+                    "last_touched_chapter": last_touch,
+                    "planned_resolve_chapter": planned,
+                    "age_chapters": since_touch,
+                    "kind": "resolve_due",
                     "priority": prio,
                 }
             )
             pacing_alerts.append(
-                f"【伏笔超时提醒】「{f.get('title','')}」（第{planted}章埋下，已隔 {age} 章未回收，优先级:{prio}）——请在本章或下章推进线索/回收填坑！"
+                f"【伏笔临近回收】「{f.get('title','')}」（第{planted}章埋下，预计第{planned}章回收）——即将到期，请准备自然收网回收！"
             )
+        elif since_touch >= threshold:
+            far_from_resolve = planned > 0 and (planned - ref_for_foreshadow) > 3
+            overdue_foreshadows.append(
+                {
+                    "id": f.get("id"),
+                    "title": f.get("title", ""),
+                    "details": f.get("details", ""),
+                    "planted_chapter": planted,
+                    "last_touched_chapter": last_touch,
+                    "planned_resolve_chapter": planned,
+                    "age_chapters": since_touch,
+                    "kind": "touch_reminder" if far_from_resolve else "overdue",
+                    "priority": prio,
+                }
+            )
+            if far_from_resolve:
+                pacing_alerts.append(
+                    f"【伏笔推进提醒】「{f.get('title','')}」（第{planted}章埋下，上次推进第{last_touch}章，预计第{planned}章回收）——距上次推进已隔 {since_touch} 章，建议自然露出一条小线索刷新读者记忆，严禁提前揭晓真相！"
+                )
+            else:
+                pacing_alerts.append(
+                    f"【伏笔超时提醒】「{f.get('title','')}」（第{planted}章埋下，上次推进第{last_touch}章，已隔 {since_touch} 章未推进，优先级:{prio}）——请在本章或下章推进线索或回收填坑！"
+                )
 
     return {
         "emotion_curve": emotion_curve,
@@ -216,12 +275,20 @@ def evaluate_chapter_quality(
     recent_chapters: Optional[List[Dict[str, Any]]] = None,
     known_character_names: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Audit chapter prose against Fanqie Novel retention, anti-AI-flavor, monotone starts, cross-chapter tics, banned names & compliance."""
+    """Audit chapter prose with per-book strict word bounds, pinpoint paragraph diagnostics & meme verification."""
     content = str(chapter.get("content") or "").strip()
     wc = count_chinese_words(content)
-    mode_cfg = MODE_MAP.get(book.get("mode") or "serial", MODE_MAP["serial"])
-    min_w = int(mode_cfg["min_words"])
-    max_w = int(mode_cfg["max_words"])
+    mode_id = str(book.get("mode") or "serial")
+    mode_cfg = MODE_MAP.get(mode_id, MODE_MAP["serial"])
+    target_w = int(book.get("target_words_per_chapter") or mode_cfg["target_words"])
+    custom_min = int(book.get("min_words_per_chapter") or 0)
+    custom_max = int(book.get("max_words_per_chapter") or 0)
+    if mode_id == "short_story":
+        min_w = custom_min if custom_min > 0 else max(1500, target_w - 300)
+        max_w = custom_max if custom_max > 0 else (target_w + 600)
+    else:
+        min_w = custom_min if custom_min > 0 else max(1500, target_w - 200)
+        max_w = custom_max if custom_max > 0 else (target_w + 150)
 
     issues: List[str] = []
     score = 100
@@ -231,55 +298,85 @@ def evaluate_chapter_quality(
             "level": "yellow",
             "score": 0,
             "word_count": 0,
+            "word_bounds": {"min": min_w, "max": max_w, "target": target_w},
             "ai_cliches_found": [],
+            "cliche_hits": [],
+            "long_paragraphs": [],
             "monotone_starts": [],
+            "monotone_runs": [],
             "repeated_tics": [],
             "banned_names_found": [],
+            "unverified_memes": [],
             "issues": ["尚未生成正文"],
         }
 
-    # 1. Word count check
+    # 1. Per-book strict word count bounds with exact delta hint
     if wc < min_w:
-        issues.append(f"字数偏短（{wc} 字，建议 ≥ {min_w} 字，可点「一键扩写」）")
-        score -= 18 if wc < min_w - 300 else 10
-    elif wc > max_w + 600:
-        issues.append(f"单章偏长（{wc} 字，番茄推荐 2000~2600 字）")
-        score -= 6
+        diff = min_w - wc
+        issues.append(f"字数偏短（{wc} 字，低于下限 {min_w} 字，差 {diff} 字，请补充冲突或细节）")
+        score -= 18 if diff > 250 else 12
+    elif wc > max_w:
+        diff = wc - max_w
+        issues.append(f"字数超限（{wc} 字，超出上限 {max_w} 字共 {diff} 字，请精简至 {max_w} 字内）")
+        score -= 16 if diff > 200 else 12
 
-    # 2. Anti-AI-flavor cliché detection
-    cliches = [w for w in AI_WEBNOVEL_CLICHES if w in content]
+    paras = [p.strip() for p in content.split("\n") if p.strip()]
+
+    # 2. Anti-AI-flavor cliché detection with exact paragraph localization
+    cliches: List[str] = []
+    cliche_hits: List[Dict[str, Any]] = []
+    for w in AI_WEBNOVEL_CLICHES:
+        if w in content:
+            cliches.append(w)
+            for idx, p in enumerate(paras, 1):
+                if w in p:
+                    cliche_hits.append({"term": w, "para_no": idx, "preview": p[:24]})
+                    break
     if cliches:
-        issues.append(f"检测到 {len(cliches)} 处网文 AI 高频套话：{'、'.join(cliches[:4])}")
+        loc_hint = "、".join(f"第{h['para_no']}段「{h['term']}」" for h in cliche_hits[:4])
+        issues.append(f"检测到 {len(cliches)} 处网文 AI 高频套话：{loc_hint}")
         score -= min(30, len(cliches) * 7)
 
-    # 3. Mobile readability: warn if too many wall-of-text paragraphs (>170 chars)
-    paras = [p.strip() for p in content.split("\n") if p.strip()]
-    long_paras = [p for p in paras if len(p) > 170]
-    if paras and (len(long_paras) >= 3 or len(long_paras) / len(paras) > 0.25):
-        issues.append(f"有 {len(long_paras)} 段超过 170 字，手机端显密，建议拆成短段")
+    # 3. Mobile readability: pinpoint every paragraph > 170 chars
+    long_paragraphs = [
+        {"para_no": idx, "length": len(p), "preview": p[:18]}
+        for idx, p in enumerate(paras, 1)
+        if len(p) > 170
+    ]
+    if paras and (len(long_paragraphs) >= 3 or len(long_paragraphs) / len(paras) > 0.25):
+        lp_hint = "、".join(f"第{lp['para_no']}段({lp['length']}字)" for lp in long_paragraphs[:4])
+        issues.append(f"有 {len(long_paragraphs)} 段超过 170 字（{lp_hint}），手机端显密，请拆成短段")
         score -= 10
 
-    # 4. Monotone paragraph-opening check (anti-AI mechanical rhythm)
+    # 4. Monotone paragraph-opening check with exact run localization
     monotone_starts: List[str] = []
-    narr_paras = [p for p in paras if p and p[0] not in ("“", '"', "「", "『", "（", "(")]
-    if len(narr_paras) >= 4:
+    monotone_runs: List[Dict[str, Any]] = []
+    narr_entries = [(idx, p) for idx, p in enumerate(paras, 1) if p and p[0] not in ("“", '"', "「", "『", "（", "(")]
+    if len(narr_entries) >= 4:
         streak_char = ""
+        streak_start = 0
         streak_len = 0
         counts: Dict[str, int] = {}
-        for p in narr_paras:
+        for pos, (pno, p) in enumerate(narr_entries):
             ch0 = p[0]
             counts[ch0] = counts.get(ch0, 0) + 1
             if ch0 == streak_char:
                 streak_len += 1
             else:
+                if streak_len >= 4:
+                    prev_pno = narr_entries[pos - 1][0]
+                    monotone_runs.append({"start_para": streak_start, "end_para": prev_pno, "lead_char": streak_char, "count": streak_len})
                 streak_char = ch0
+                streak_start = pno
                 streak_len = 1
-            if streak_len >= 4 and f"连续以「{ch0}」开头" not in monotone_starts:
-                monotone_starts.append(f"连续以「{ch0}」开头")
-        if len(narr_paras) >= 6:
+        if streak_len >= 4:
+            monotone_runs.append({"start_para": streak_start, "end_para": narr_entries[-1][0], "lead_char": streak_char, "count": streak_len})
+        for run in monotone_runs:
+            monotone_starts.append(f"第{run['start_para']}~{run['end_para']}段连续以「{run['lead_char']}」开头({run['count']}段)")
+        if len(narr_entries) >= 6:
             top_ch, top_cnt = max(counts.items(), key=lambda kv: kv[1])
-            if top_cnt / len(narr_paras) > 0.45 and f"超半数段以「{top_ch}」开头" not in monotone_starts:
-                monotone_starts.append(f"高频以「{top_ch}」开头({top_cnt}/{len(narr_paras)}段)")
+            if top_cnt / len(narr_entries) > 0.45 and not any(run["lead_char"] == top_ch for run in monotone_runs):
+                monotone_starts.append(f"高频以「{top_ch}」开头({top_cnt}/{len(narr_entries)}段)")
     if monotone_starts:
         issues.append(f"句式开头偏单调（{'；'.join(monotone_starts[:2])}），建议交替用动作/环境/对话切入")
         score -= 8
@@ -302,20 +399,32 @@ def evaluate_chapter_quality(
         issues.append(f"高频微动作/口头禅复读：{'、'.join(repeated_tics[:4])}")
         score -= min(16, len(repeated_tics) * 5)
 
-    # 6. Overused cliché character name guardrail (flags unregistered banned names)
+    # 6. Overused cliché character name guardrail
     known_set = {str(n).strip() for n in (known_character_names or []) if str(n).strip()}
     banned_names_found = [n for n in BANNED_OVERUSED_NAMES if n in content and n not in known_set]
     if banned_names_found:
         issues.append(f"检测到菜市场撞车角色名：{'、'.join(banned_names_found[:4])}，建议换更有辨识度的名字")
         score -= 10
 
-    # 7. Compliance guardrail
+    # 7. Verify declared used_meme_terms actually appear in prose (prevents fake cooldown padding)
+    declared_memes = [str(t).strip() for t in (chapter.get("used_meme_terms") or []) if str(t).strip()]
+    unverified_memes: List[str] = []
+    content_compact = re.sub(r"[\s，。！？、,.!?:：“”\"'（）()—…-]", "", content).lower()
+    for term in declared_memes:
+        t_compact = re.sub(r"[\s，。！？、,.!?:：“”\"'（）()—…-]", "", term).lower()
+        if t_compact and t_compact not in content_compact:
+            unverified_memes.append(term)
+    if unverified_memes:
+        issues.append(f"申报的 used_meme_terms 未在正文中出现：{'、'.join(unverified_memes[:4])}，请核实后如实填写")
+        score -= 6
+
+    # 8. Compliance guardrail
     sens = [w for w in FANQIE_SENSITIVE_PATTERNS if w in content]
     if sens:
         issues.append(f"触发番茄敏感红线词：{'、'.join(sens[:3])}")
         score -= 40
 
-    # 8. Ending hook heuristic (last 180 chars)
+    # 9. Ending hook heuristic (last 180 chars)
     tail = content[-180:]
     hook_signals = ("？", "?", "！", "!", "……", "——", "“", "「", "突然", "就在这时", "下一秒", "竟然", "居然")
     if not any(sig in tail for sig in hook_signals):
@@ -328,10 +437,15 @@ def evaluate_chapter_quality(
         "level": level,
         "score": score,
         "word_count": wc,
+        "word_bounds": {"min": min_w, "max": max_w, "target": target_w},
         "ai_cliches_found": cliches[:10],
+        "cliche_hits": cliche_hits[:10],
+        "long_paragraphs": long_paragraphs[:10],
         "monotone_starts": monotone_starts[:4],
+        "monotone_runs": monotone_runs[:6],
         "repeated_tics": repeated_tics[:8],
         "banned_names_found": banned_names_found[:6],
+        "unverified_memes": unverified_memes[:6],
         "issues": issues,
     }
 
@@ -857,12 +971,39 @@ def apply_state_diff_to_db(
                     "title": nf["title"],
                     "details": nf.get("details", ""),
                     "planted_chapter": chapter_no,
+                    "last_touched_chapter": chapter_no,
+                    "planned_resolve_chapter": int(nf.get("planned_resolve_chapter") or 0),
                     "priority": nf.get("priority", "normal"),
                     "status": "open",
                 },
                 db_path=db_path,
             )
             fs_added += 1
+
+    fs_progressed = 0
+    prog_list = state_diff.get("progressed_foreshadows") or []
+    if prog_list:
+        existing_open_for_prog = list_foreshadows(book_id, status="open", db_path=db_path)
+        for item in prog_list:
+            target_id = None
+            target_title = ""
+            note = ""
+            if isinstance(item, dict):
+                target_id = item.get("id")
+                target_title = str(item.get("title") or "").strip()
+                note = str(item.get("note") or item.get("progress") or "").strip()
+            elif isinstance(item, int):
+                target_id = item
+            elif isinstance(item, str):
+                target_title = item.strip()
+            matched = None
+            if target_id:
+                matched = next((f for f in existing_open_for_prog if int(f["id"]) == int(target_id)), None)
+            if not matched and target_title:
+                matched = next((f for f in existing_open_for_prog if target_title in f["title"] or f["title"] in target_title), None)
+            if matched:
+                touch_foreshadow(int(matched["id"]), chapter_no, note=note, db_path=db_path)
+                fs_progressed += 1
 
     resolved_titles = [str(t).strip() for t in (state_diff.get("resolved_foreshadows") or []) if str(t).strip()]
     if resolved_titles:
@@ -871,26 +1012,32 @@ def apply_state_diff_to_db(
             if any(rt in f["title"] or f["title"] in rt for rt in resolved_titles):
                 update_foreshadow(
                     f["id"],
-                    {"status": "resolved", "resolved_chapter": chapter_no},
+                    {"status": "resolved", "resolved_chapter": chapter_no, "last_touched_chapter": chapter_no},
                     db_path=db_path,
                 )
                 fs_resolved += 1
 
     timeline_added = 0
-    te = state_diff.get("timeline_event")
-    if isinstance(te, dict) and str(te.get("author_truth") or "").strip():
-        create_timeline_event(
-            book_id,
-            {
-                "chapter_no": chapter_no,
-                "in_world_time": te.get("in_world_time", ""),
-                "author_truth": te["author_truth"],
-                "reader_known": te.get("reader_known", ""),
-                "revealed": bool(te.get("revealed", False)),
-            },
-            db_path=db_path,
-        )
-        timeline_added += 1
+    te_list: List[Dict[str, Any]] = []
+    if isinstance(state_diff.get("timeline_event"), dict):
+        te_list.append(state_diff["timeline_event"])
+    for te_item in (state_diff.get("timeline_events") or []):
+        if isinstance(te_item, dict):
+            te_list.append(te_item)
+    for te in te_list:
+        if str(te.get("author_truth") or "").strip():
+            create_timeline_event(
+                book_id,
+                {
+                    "chapter_no": int(te.get("chapter_no") or chapter_no),
+                    "in_world_time": te.get("in_world_time") or te.get("story_time") or "",
+                    "author_truth": te["author_truth"],
+                    "reader_known": te.get("reader_known", ""),
+                    "revealed": bool(te.get("revealed", False)),
+                },
+                db_path=db_path,
+            )
+            timeline_added += 1
 
     factions_updated = 0
     for fu in (state_diff.get("faction_updates") or []):
@@ -901,6 +1048,7 @@ def apply_state_diff_to_db(
     return {
         "chars_updated": chars_updated,
         "fs_added": fs_added,
+        "fs_progressed": fs_progressed,
         "fs_resolved": fs_resolved,
         "timeline_added": timeline_added,
         "factions_updated": factions_updated,

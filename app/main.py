@@ -380,6 +380,8 @@ class BookCreateReq(BaseModel):
     meme_intensity: str = "medium"
     meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
     target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
+    min_words_per_chapter: int = Field(default=0, ge=0, le=5000)
+    max_words_per_chapter: int = Field(default=0, ge=0, le=8000)
     blurb: str = ""
     tags: List[str] = Field(default_factory=list)
     premise: str = ""
@@ -400,6 +402,8 @@ class BookUpdateReq(BaseModel):
     meme_intensity: Optional[str] = None
     meme_cooldown_chapters: Optional[int] = Field(default=None, ge=0, le=100)
     target_words_per_chapter: Optional[int] = Field(default=None, ge=1000, le=5000)
+    min_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=5000)
+    max_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=8000)
     blurb: Optional[str] = None
     tags: Optional[List[str]] = None
     premise: Optional[str] = None
@@ -431,6 +435,9 @@ class ForeshadowReq(BaseModel):
     details: str = ""
     planted_chapter: int = 1
     resolved_chapter: int = 0
+    last_touched_chapter: int = 0
+    planned_resolve_chapter: int = 0
+    progress_notes: str = ""
     priority: str = "normal"
     status: str = "open"
 
@@ -440,6 +447,9 @@ class ForeshadowPatchReq(BaseModel):
     details: Optional[str] = None
     planted_chapter: Optional[int] = None
     resolved_chapter: Optional[int] = None
+    last_touched_chapter: Optional[int] = None
+    planned_resolve_chapter: Optional[int] = None
+    progress_notes: Optional[str] = None
     priority: Optional[str] = None
     status: Optional[str] = None
 
@@ -499,6 +509,7 @@ class MarkPublishedReq(BaseModel):
 class TimelineEventReq(BaseModel):
     chapter_no: int = 1
     in_world_time: str = ""
+    story_time: str = ""
     author_truth: str = Field(..., min_length=1, max_length=300)
     reader_known: str = ""
     revealed: bool = False
@@ -507,6 +518,7 @@ class TimelineEventReq(BaseModel):
 class TimelineEventPatchReq(BaseModel):
     chapter_no: Optional[int] = None
     in_world_time: Optional[str] = None
+    story_time: Optional[str] = None
     author_truth: Optional[str] = None
     reader_known: Optional[str] = None
     revealed: Optional[bool] = None
@@ -542,6 +554,8 @@ class AgentBookInitReq(BaseModel):
     meme_intensity: str = "medium"
     meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
     target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
+    min_words_per_chapter: int = Field(default=0, ge=0, le=5000)
+    max_words_per_chapter: int = Field(default=0, ge=0, le=8000)
     blurb: str = ""
     tags: List[str] = Field(default_factory=list)
     premise: str = ""
@@ -556,6 +570,7 @@ class AgentBookInitReq(BaseModel):
     factions: List[Dict[str, Any]] = Field(default_factory=list)
     characters: List[Dict[str, Any]] = Field(default_factory=list)
     foreshadows: List[Dict[str, Any]] = Field(default_factory=list)
+    timeline_events: List[Dict[str, Any]] = Field(default_factory=list)
     chapters: List[Dict[str, Any]] = Field(default_factory=list)
 
 
@@ -573,11 +588,15 @@ class AgentSubmitChapterReq(BaseModel):
     character_updates: List[Dict[str, Any]] = Field(default_factory=list)
     faction_updates: List[Dict[str, Any]] = Field(default_factory=list)
     new_foreshadows: List[Dict[str, Any]] = Field(default_factory=list)
+    progressed_foreshadows: List[Any] = Field(default_factory=list)
     resolved_foreshadows: List[str] = Field(default_factory=list)
     timeline_event: Optional[Dict[str, Any]] = None
+    timeline_events: List[Dict[str, Any]] = Field(default_factory=list)
     status: str = "draft"  # draft | ready
     emotion_score: Optional[int] = Field(default=None, ge=-5, le=5)
     emotion_note: str = ""
+    dry_run: bool = False
+    apply_state_on_draft: bool = False
     auto_sync_state: bool = False  # If True and Agent omitted summary/updates, use built-in LLM to extract
 
 
@@ -758,10 +777,16 @@ def deconstruct_skill_job(req: DeconstructSkillReq, bg: BackgroundTasks):
 
 @app.get("/api/matrix/overview", dependencies=[Depends(verify_read_auth)])
 def matrix_overview():
-    """Multi-book matrix dashboard: stockpile buffers, urgency scores, and dispatch order."""
+    """Multi-book matrix dashboard: stockpile buffers, outline shortages, urgency scores, and dispatch order."""
     items = get_matrix_overview()
     alert_count = sum(1 for b in items if b["buffer_alert"] in ("critical", "low"))
-    return {"items": items, "alert_count": alert_count, "total_books": len(items)}
+    outline_alert_count = sum(1 for b in items if b.get("outline_alert"))
+    return {
+        "items": items,
+        "alert_count": alert_count,
+        "outline_alert_count": outline_alert_count,
+        "total_books": len(items),
+    }
 
 
 @app.get("/api/books", dependencies=[Depends(verify_read_auth)])
@@ -1056,6 +1081,7 @@ def preview_memes_for_book(
         query=q,
         cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
         current_chapter_no=chapter_no,
+        meme_intensity=str(book.get("meme_intensity") or "medium"),
     )
 
 
@@ -1159,6 +1185,7 @@ def write_chapter_job(chapter_id: int, req: ChapterWriteReq, bg: BackgroundTasks
             query=req.meme_query,
             cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
             current_chapter_no=int(ch["chapter_no"]),
+            meme_intensity=str(book.get("meme_intensity") or "medium"),
         )
         gen = write_chapter_with_memory(
             book=book,
@@ -1334,6 +1361,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         query=meme_query,
         cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
         current_chapter_no=int(ch["chapter_no"]),
+        meme_intensity=str(book.get("meme_intensity") or "medium"),
     )
     prompts = build_chapter_writing_prompts(
         book=book,
@@ -1348,10 +1376,17 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         volumes=volumes,
     )
     pacing = analyze_pacing_and_foreshadows(chapters, foreshadows, target_chapter_no=int(ch["chapter_no"]))
+    unwritten_cnt = sum(1 for c in chapters if c.get("status") == "outline" or not str(c.get("content") or "").strip())
+    outline_warning = (
+        f"🟠 本书仅剩 {unwritten_cnt} 章待写细纲（含本章），写完后请及时调用 push-outlines 续写下 8 章细纲！"
+        if unwritten_cnt <= 2
+        else ""
+    )
     return {
         "ok": True,
         "has_task": True,
         "dispatch_reason": ch.get("dispatch_reason") or "",
+        "outline_warning": outline_warning,
         "book": book,
         "chapter": ch,
         "volumes": volumes,
@@ -1362,6 +1397,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "overdue_foreshadows": pacing["overdue_foreshadows"],
         "memes": meme_res["items"],
         "meme_source": meme_res["source"],
+        "matrix_soft_cooled_count": meme_res.get("matrix_soft_cooled_count", 0),
         "banned_cliches": AI_WEBNOVEL_CLICHES,
         "banned_names": BANNED_OVERUSED_NAMES,
         "system_prompt": prompts["system_prompt"],
@@ -1371,7 +1407,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
 
 @app.post("/api/agent/books", dependencies=[Depends(require_writer_perm("writer.books_write"))])
 def agent_create_book(req: AgentBookInitReq):
-    """Allow Server Writing Agent to open/initialize a full book (Story Bible + volumes + factions + characters + foreshadows + initial outlines + cover)."""
+    """Allow Server Writing Agent to open/initialize a full book (Story Bible + volumes + factions + characters + foreshadows + timeline_events + initial outlines + cover)."""
     book = create_book(
         {
             "title": req.title,
@@ -1382,6 +1418,8 @@ def agent_create_book(req: AgentBookInitReq):
             "meme_intensity": req.meme_intensity,
             "meme_cooldown_chapters": req.meme_cooldown_chapters,
             "target_words_per_chapter": req.target_words_per_chapter,
+            "min_words_per_chapter": req.min_words_per_chapter,
+            "max_words_per_chapter": req.max_words_per_chapter,
             "blurb": req.blurb,
             "tags": req.tags,
             "premise": req.premise,
@@ -1410,6 +1448,9 @@ def agent_create_book(req: AgentBookInitReq):
     for f in req.foreshadows:
         if isinstance(f, dict) and f.get("title"):
             create_foreshadow(book["id"], f)
+    for te in req.timeline_events:
+        if isinstance(te, dict) and te.get("author_truth"):
+            create_timeline_event(book["id"], te)
     for idx, ch in enumerate(req.chapters, 1):
         if isinstance(ch, dict):
             upsert_chapter(
@@ -1434,6 +1475,7 @@ def agent_create_book(req: AgentBookInitReq):
         "factions": list_factions(book["id"]),
         "characters": list_characters(book["id"]),
         "foreshadows": list_foreshadows(book["id"]),
+        "timeline_events": list_timeline_events(book["id"]),
         "chapters": list_chapters(book["id"]),
     }
 
@@ -1505,7 +1547,7 @@ def agent_writing_pack_by_id(chapter_id: int, meme_query: str = Query(default=""
 
 @app.post("/api/agent/submit-chapter/{chapter_id}", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
 def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
-    """Server Writing Agent submits finished prose + optional state diff -> runs quality gate & updates memory DB."""
+    """Server Writing Agent submits finished prose + optional state diff -> runs hard quality gate & updates memory DB."""
     ch = get_chapter(chapter_id)
     if not ch:
         raise HTTPException(status_code=404, detail="未找到该章节")
@@ -1513,11 +1555,37 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
     if not book:
         raise HTTPException(status_code=404, detail="未找到所属书籍")
 
+    cleaned_content = normalize_fanqie_mobile_paragraphs(req.content)
+    cleaned_memes = [str(t).strip() for t in req.used_meme_terms if str(t).strip()][:12]
+    preview_ch = {
+        **ch,
+        "title": (req.title or ch["title"]).strip()[:60],
+        "content": cleaned_content,
+        "used_meme_terms": cleaned_memes,
+    }
+    qr = _evaluate_chapter_with_context(preview_ch, book)
+
+    # Dry-run mode: only run quality gate without mutating DB, snapshots, or memory state!
+    if req.dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "word_count": qr["word_count"],
+            "would_pass_ready": qr["level"] == "green",
+            "quality_report": qr,
+        }
+
     if ch.get("content"):
         save_chapter_revision(ch, source="agent_submit", note="写稿 Agent 覆盖提交前自动快照")
 
-    cleaned_content = normalize_fanqie_mobile_paragraphs(req.content)
-    status_val = req.status if req.status in ("draft", "ready") else "draft"
+    requested_status = req.status if req.status in ("draft", "ready") else "draft"
+    downgraded_to_draft = False
+    if requested_status == "ready" and qr["level"] != "green":
+        effective_status = "draft"
+        downgraded_to_draft = True
+    else:
+        effective_status = requested_status
+
     em_score = (
         int(req.emotion_score)
         if req.emotion_score is not None
@@ -1526,33 +1594,37 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
     updated = update_chapter(
         chapter_id,
         {
-            "title": (req.title or ch["title"]).strip()[:60],
+            "title": preview_ch["title"],
             "content": cleaned_content,
-            "used_meme_terms": [str(t).strip() for t in req.used_meme_terms if str(t).strip()][:12],
+            "used_meme_terms": cleaned_memes,
             "summary": req.summary.strip() if req.summary.strip() else None,
             "emotion_score": em_score,
             "emotion_note": req.emotion_note.strip() if req.emotion_note.strip() else None,
-            "status": status_val,
+            "status": effective_status,
         },
     ) or ch
 
-    qr = _evaluate_chapter_with_context(updated, book)
     state_diff: Dict[str, Any] = {
         "summary": req.summary.strip(),
         "character_updates": req.character_updates,
         "faction_updates": req.faction_updates,
         "new_foreshadows": req.new_foreshadows,
+        "progressed_foreshadows": req.progressed_foreshadows,
         "resolved_foreshadows": req.resolved_foreshadows,
         "timeline_event": req.timeline_event,
+        "timeline_events": req.timeline_events,
     }
     has_agent_diff = bool(
         req.character_updates
         or req.faction_updates
         or req.new_foreshadows
+        or req.progressed_foreshadows
         or req.resolved_foreshadows
         or req.timeline_event
+        or req.timeline_events
     )
-    if not has_agent_diff and req.auto_sync_state:
+    should_apply_state = (effective_status == "ready") or bool(req.apply_state_on_draft)
+    if should_apply_state and not has_agent_diff and req.auto_sync_state:
         try:
             state_diff = extract_chapter_state_diff(
                 book=book,
@@ -1565,10 +1637,18 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
         except Exception:
             pass
 
+    empty_applied = {
+        "chars_updated": 0,
+        "fs_added": 0,
+        "fs_progressed": 0,
+        "fs_resolved": 0,
+        "timeline_added": 0,
+        "factions_updated": 0,
+    }
     applied = (
         apply_state_diff_to_db(book["id"], int(updated["chapter_no"]), state_diff)
-        if has_agent_diff
-        else {"chars_updated": 0, "fs_added": 0, "fs_resolved": 0, "timeline_added": 0, "factions_updated": 0}
+        if (has_agent_diff and should_apply_state)
+        else empty_applied
     )
 
     updated = update_chapter(
@@ -1580,9 +1660,10 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
         },
     ) or updated
 
+    downgrade_note = "｜⚠️质检非green已强降draft" if downgraded_to_draft else ""
     summary = (
         f"[Server Agent 提交] 第 {updated['chapter_no']} 章《{updated['title']}》"
-        f"（{updated['word_count']} 字｜质检 {qr['score']} 分 [{qr['level']}]｜状态 {updated['status']}）"
+        f"（{updated['word_count']} 字｜质检 {qr['score']} 分 [{qr['level']}]｜状态 {updated['status']}{downgrade_note}）"
     )
     add_task_log("agent_submit_chapter", "success", summary)
     return {
@@ -1590,6 +1671,8 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq):
         "summary": summary,
         "chapter": updated,
         "quality_report": qr,
+        "downgraded_to_draft": downgraded_to_draft,
+        "state_deferred": bool(has_agent_diff and not should_apply_state),
         "state_applied": applied,
     }
 

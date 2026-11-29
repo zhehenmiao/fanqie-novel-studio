@@ -229,6 +229,18 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE books ADD COLUMN min_buffer_chapters INTEGER NOT NULL DEFAULT 6")
         if "paused" not in bk_cols:
             conn.execute("ALTER TABLE books ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
+        if "min_words_per_chapter" not in bk_cols:
+            conn.execute("ALTER TABLE books ADD COLUMN min_words_per_chapter INTEGER NOT NULL DEFAULT 0")
+        if "max_words_per_chapter" not in bk_cols:
+            conn.execute("ALTER TABLE books ADD COLUMN max_words_per_chapter INTEGER NOT NULL DEFAULT 0")
+
+        fs_cols = {r[1] for r in conn.execute("PRAGMA table_info(foreshadows)").fetchall()}
+        if "last_touched_chapter" not in fs_cols:
+            conn.execute("ALTER TABLE foreshadows ADD COLUMN last_touched_chapter INTEGER NOT NULL DEFAULT 0")
+        if "planned_resolve_chapter" not in fs_cols:
+            conn.execute("ALTER TABLE foreshadows ADD COLUMN planned_resolve_chapter INTEGER NOT NULL DEFAULT 0")
+        if "progress_notes" not in fs_cols:
+            conn.execute("ALTER TABLE foreshadows ADD COLUMN progress_notes TEXT NOT NULL DEFAULT ''")
 
         # Seed default Fanqie Skill presets if not present
         ts = now_iso()
@@ -347,6 +359,8 @@ def _book_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["priority"] = int(d.get("priority") or 5)
     d["daily_target_chapters"] = int(d.get("daily_target_chapters") or 2)
     d["min_buffer_chapters"] = int(d.get("min_buffer_chapters") or 6)
+    d["min_words_per_chapter"] = int(d.get("min_words_per_chapter") or 0)
+    d["max_words_per_chapter"] = int(d.get("max_words_per_chapter") or 0)
     return d
 
 
@@ -357,11 +371,11 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
             """
             INSERT INTO books (
                 title, alt_titles, mode, genre, skill_preset_id, meme_intensity,
-                meme_cooldown_chapters, target_words_per_chapter, blurb, tags,
-                premise, story_bible, golden_three_eval, cover_url, cover_style,
+                meme_cooldown_chapters, target_words_per_chapter, min_words_per_chapter, max_words_per_chapter,
+                blurb, tags, premise, story_bible, golden_three_eval, cover_url, cover_style,
                 status, priority, daily_target_chapters, min_buffer_chapters, paused,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(data.get("title") or "未命名新作").strip()[:60],
@@ -372,6 +386,8 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
                 str(data.get("meme_intensity") or "medium"),
                 max(0, min(100, int(data.get("meme_cooldown_chapters", 15)))),
                 max(800, min(8000, int(data.get("target_words_per_chapter", 2300)))),
+                max(0, min(8000, int(data.get("min_words_per_chapter", 0)))),
+                max(0, min(10000, int(data.get("max_words_per_chapter", 0)))),
                 str(data.get("blurb") or "").strip(),
                 json.dumps(data.get("tags") or [], ensure_ascii=False),
                 str(data.get("premise") or "").strip(),
@@ -442,8 +458,8 @@ def get_book(book_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, 
 def update_book(book_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     allowed = {
         "title", "alt_titles", "mode", "genre", "skill_preset_id", "meme_intensity",
-        "meme_cooldown_chapters", "target_words_per_chapter", "blurb", "tags",
-        "premise", "story_bible", "golden_three_eval", "cover_url", "cover_style", "status",
+        "meme_cooldown_chapters", "target_words_per_chapter", "min_words_per_chapter", "max_words_per_chapter",
+        "blurb", "tags", "premise", "story_bible", "golden_three_eval", "cover_url", "cover_style", "status",
         "priority", "daily_target_chapters", "min_buffer_chapters", "paused",
     }
     sets: List[str] = []
@@ -598,6 +614,9 @@ def list_foreshadows(book_id: int, status: str = "", db_path: Optional[str] = No
 def create_foreshadow(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     ts = now_iso()
     title = str(data.get("title") or "").strip()[:120]
+    planted = max(1, int(data.get("planted_chapter", 1)))
+    last_touched = int(data.get("last_touched_chapter") or planted)
+    planned_resolve = max(0, int(data.get("planned_resolve_chapter") or 0))
     with get_conn(db_path) as conn:
         existing = conn.execute(
             "SELECT * FROM foreshadows WHERE book_id = ? AND title = ?",
@@ -608,15 +627,20 @@ def create_foreshadow(book_id: int, data: Dict[str, Any], db_path: Optional[str]
         cur = conn.execute(
             """
             INSERT INTO foreshadows (
-                book_id, title, details, planted_chapter, resolved_chapter, priority, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                book_id, title, details, planted_chapter, resolved_chapter,
+                last_touched_chapter, planned_resolve_chapter, progress_notes,
+                priority, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 book_id,
                 title,
                 str(data.get("details") or "").strip(),
-                int(data.get("planted_chapter", 1)),
+                planted,
                 int(data.get("resolved_chapter", 0)),
+                last_touched,
+                planned_resolve,
+                str(data.get("progress_notes") or "").strip(),
                 str(data.get("priority") or "normal"),
                 str(data.get("status") or "open"),
                 ts,
@@ -628,7 +652,11 @@ def create_foreshadow(book_id: int, data: Dict[str, Any], db_path: Optional[str]
 
 
 def update_foreshadow(fs_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    allowed = {"title", "details", "planted_chapter", "resolved_chapter", "priority", "status"}
+    allowed = {
+        "title", "details", "planted_chapter", "resolved_chapter",
+        "last_touched_chapter", "planned_resolve_chapter", "progress_notes",
+        "priority", "status",
+    }
     sets, vals = [], []
     for k, v in patch.items():
         if k in allowed and v is not None:
@@ -643,6 +671,28 @@ def update_foreshadow(fs_id: int, patch: Dict[str, Any], db_path: Optional[str] 
         conn.execute(f"UPDATE foreshadows SET {', '.join(sets)} WHERE id = ?", vals)
         row = conn.execute("SELECT * FROM foreshadows WHERE id = ?", (fs_id,)).fetchone()
         return dict(row) if row else None
+
+
+def touch_foreshadow(fs_id: int, chapter_no: int, note: str = "", db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Record a foreshadow progression touchpoint at chapter_no so overdue cooldown resets cleanly."""
+    ts = now_iso()
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM foreshadows WHERE id = ?", (fs_id,)).fetchone()
+        if not row:
+            return None
+        old_notes = str(row["progress_notes"] or "").strip()
+        entry = f"[第{chapter_no}章] {note.strip()}" if note.strip() else f"[第{chapter_no}章推进]"
+        if entry not in old_notes:
+            new_notes = f"{old_notes}\n{entry}".strip() if old_notes else entry
+        else:
+            new_notes = old_notes
+        new_touch = max(int(row["last_touched_chapter"] or 0), int(chapter_no))
+        conn.execute(
+            "UPDATE foreshadows SET last_touched_chapter = ?, progress_notes = ?, updated_at = ? WHERE id = ?",
+            (new_touch, new_notes[:1200], ts, fs_id),
+        )
+        updated = conn.execute("SELECT * FROM foreshadows WHERE id = ?", (fs_id,)).fetchone()
+        return dict(updated) if updated else None
 
 
 def delete_foreshadow(fs_id: int, db_path: Optional[str] = None) -> bool:
@@ -670,6 +720,7 @@ def list_timeline_events(book_id: int, db_path: Optional[str] = None) -> List[Di
 def create_timeline_event(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     ts = now_iso()
     truth = str(data.get("author_truth") or "").strip()[:300]
+    in_world_time = str(data.get("in_world_time") or data.get("story_time") or "").strip()[:60]
     with get_conn(db_path) as conn:
         existing = conn.execute(
             "SELECT * FROM timeline_events WHERE book_id = ? AND author_truth = ?",
@@ -688,7 +739,7 @@ def create_timeline_event(book_id: int, data: Dict[str, Any], db_path: Optional[
             (
                 book_id,
                 int(data.get("chapter_no", 1)),
-                str(data.get("in_world_time") or "").strip()[:60],
+                in_world_time,
                 truth,
                 str(data.get("reader_known") or "").strip()[:300],
                 1 if data.get("revealed") else 0,
@@ -703,9 +754,12 @@ def create_timeline_event(book_id: int, data: Dict[str, Any], db_path: Optional[
 
 
 def update_timeline_event(ev_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    norm_patch = dict(patch)
+    if not norm_patch.get("in_world_time") and norm_patch.get("story_time"):
+        norm_patch["in_world_time"] = norm_patch["story_time"]
     allowed = {"chapter_no", "in_world_time", "author_truth", "reader_known", "revealed"}
     sets, vals = [], []
-    for k, v in patch.items():
+    for k, v in norm_patch.items():
         if k in allowed and v is not None:
             if k == "revealed":
                 v = 1 if v else 0
@@ -1100,6 +1154,37 @@ def get_book_recent_used_memes(
     return used
 
 
+def get_matrix_recent_used_memes(
+    exclude_book_id: int,
+    days: int = 4,
+    db_path: Optional[str] = None,
+) -> Set[str]:
+    """Return meme terms used in OTHER books over the last N days for matrix-wide soft cooldown."""
+    if days <= 0:
+        return set()
+    from datetime import timedelta
+    from app.config import shanghai_now
+
+    cutoff = (shanghai_now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    used: Set[str] = set()
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT used_meme_terms FROM chapters
+            WHERE book_id != ? AND content != '' AND updated_at >= ?
+            ORDER BY updated_at DESC
+            LIMIT 80
+            """,
+            (exclude_book_id, cutoff),
+        ).fetchall()
+    for r in rows:
+        for t in _json_loads(r["used_meme_terms"], []):
+            ts = str(t or "").strip()
+            if ts:
+                used.add(ts)
+    return used
+
+
 # ---------- Chapter Revisions (Version Snapshots & Rollback) ----------
 
 
@@ -1206,6 +1291,8 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
                 alert = "ok"
 
             urgency = 0 if (paused or not nxt) else ((1000 if deficit > 0 else 0) + deficit * 25 + int(b["priority"]) * 10 - ready_cnt)
+            outline_alert = (not paused) and (outline_cnt <= 2)
+            outline_alert_msg = f"🟠 仅剩 {outline_cnt} 章待写细纲，建议自动续写下 8 章" if outline_alert else ""
             items.append(
                 {
                     **b,
@@ -1214,6 +1301,8 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
                     "chapters_ready": ready_cnt,
                     "chapters_published": int(stats["ch_published"] or 0),
                     "chapters_outline": outline_cnt,
+                    "outline_alert": outline_alert,
+                    "outline_alert_msg": outline_alert_msg,
                     "total_words": total_words,
                     "days_of_buffer": round(ready_cnt / daily, 1),
                     "buffer_deficit": deficit,
