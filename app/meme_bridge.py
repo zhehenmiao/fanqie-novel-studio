@@ -82,7 +82,11 @@ FALLBACK_MEMES: List[Dict[str, Any]] = [
     {"term": "泼天富贵", "meaning": "突如其来的巨额好处或天降横财", "example_dialogue": "这波泼天富贵终于轮到我这个外门杂役接住了！", "source_type": "classic", "genre_tags": ["全题材通用", "都市职场"], "scene_tags": ["装逼打脸", "震惊反转"]},
     {"term": "人生是旷野", "meaning": "反内卷跳出既定轨道的松弛宣言", "example_dialogue": "卷什么卷，修仙是旷野不是轨道，下班！", "source_type": "classic", "genre_tags": ["都市职场", "全题材通用"], "scene_tags": ["摆烂自嘲", "社畜发疯"]},
     {"term": "主打一个陪伴", "meaning": "毫无实际输出全靠在场凑数混功劳", "example_dialogue": "打BOSS时师兄全程在角落喊加油，主打一个陪伴。", "source_type": "classic", "genre_tags": ["全题材通用", "校园二次元"], "scene_tags": ["吐槽无语", "摆烂自嘲"]},
-    {"term": "世界是个巨大的草台班子", "meaning": "看穿高层权威背后全是漏洞的清醒吐槽", "example_dialogue": "见了总坛长老会才懂，世界真是个巨大的草台班子。", "source_type": "classic", "genre_tags": ["都市职场", "全题材通用"], "scene_tags": ["大厂黑话", "吐槽无语"]},
+    {"term": "世界是个巨大的草台班子", "meaning": "看穿高层权威背后全是漏洞的清醒吐槽", "example_dialogue": "见了总坛长老会才懂，世界真是个巨大的草台班子。", "source_type": "classic", "genre_tags": ["都市职场", "历史架空", "全题材通用"], "scene_tags": ["大厂黑话", "吐槽无语"]},
+    {"term": "规则就是用来卡Bug的", "meaning": "把死亡规则当成系统漏洞反向白嫖的冷静操作", "example_dialogue": "纸条写着午夜不能回头，那我倒着走不就行了？规则就是用来卡Bug的。", "source_type": "classic", "genre_tags": ["规则悬疑", "末世爽剧", "全题材通用"], "scene_tags": ["细思极恐", "震惊反转"]},
+    {"term": "屏幕前的我直接起立", "meaning": "弹幕或天幕观众看到神操作时的集体沸腾刷屏", "example_dialogue": "公屏瞬间炸了：‘好家伙，屏幕前的我直接起立鼓掌！’", "source_type": "classic", "genre_tags": ["历史架空", "都市职场", "全题材通用"], "scene_tags": ["弹幕刷屏", "装逼打脸"]},
+    {"term": "头皮发麻", "meaning": "忽然意识到某个细节藏着致命真相的瞬间寒意", "example_dialogue": "他低头数了数镜子里的影子——多了一个，瞬间头皮发麻。", "source_type": "classic", "genre_tags": ["规则悬疑", "全题材通用"], "scene_tags": ["细思极恐"]},
+    {"term": "降维打击", "meaning": "用跨时代知识或绝对实力轻松碾压旧秩序", "example_dialogue": "拿现代会计复式记账法查古代户部账本，纯属降维打击。", "source_type": "classic", "genre_tags": ["历史架空", "年代市井", "全题材通用"], "scene_tags": ["装逼打脸", "震惊反转"]},
 ]
 
 
@@ -107,13 +111,13 @@ def test_meme_kb_connection(db_path: Optional[str] = None) -> Dict[str, Any]:
         return {"ok": False, "message": "未配置 meme-kb 地址"}
     try:
         with httpx.Client(timeout=8.0, follow_redirects=True) as client:
-            r = client.get(f"{cfg['url']}/api/memes?limit=3", headers=_headers(cfg["api_key"]))
+            r = client.get(f"{cfg['url']}/api/memes?novel_usable=1&limit=3", headers=_headers(cfg["api_key"]))
             if r.status_code == 401:
                 return {"ok": False, "message": "连接成功但鉴权失败（401），请填入 meme-kb 的 API_KEY 或管理密码"}
             r.raise_for_status()
             data = r.json()
             total = int(data.get("total", 0))
-            return {"ok": True, "total": total, "message": f"已连上 meme-kb 热梗中台！当前可调用 {total} 条热梗。"}
+            return {"ok": True, "total": total, "message": f"已连上 meme-kb 热梗中台！当前网文可用热梗 {total} 条。"}
     except Exception as e:
         return {"ok": False, "message": f"连接 meme-kb 失败：{e}"}
 
@@ -216,12 +220,12 @@ def fetch_memes_for_chapter(
         try:
             with httpx.Client(timeout=8.0, follow_redirects=True) as client:
                 hdrs = _headers(cfg["api_key"])
-                # 1. Pull scene-matched + genre-matched memes across ALL chapter scene_tags
+                # 1. Pull scene-matched + genre-matched novel-usable memes across ALL chapter scene_tags
                 if scenes:
                     for sc in scenes:
                         r = client.get(
                             f"{cfg['url']}/api/memes",
-                            params={"genre": meme_genre, "scene": sc, "limit": 18},
+                            params={"genre": meme_genre, "scene": sc, "novel_usable": 1, "limit": 18},
                             headers=hdrs,
                         )
                         if r.status_code == 200:
@@ -231,17 +235,17 @@ def fetch_memes_for_chapter(
                 if query.strip():
                     r = client.get(
                         f"{cfg['url']}/api/memes",
-                        params={"q": query.strip()[:24], "limit": 12},
+                        params={"q": query.strip()[:24], "novel_usable": 1, "limit": 12},
                         headers=hdrs,
                     )
                     if r.status_code == 200:
                         candidates.extend(r.json().get("items") or [])
                         source = "meme-kb"
-                # 3. Genre pool + universal classic pool + modest trending pool
+                # 3. Genre pool + universal classic pool + modest trending pool (novel_usable only!)
                 for params in (
-                    {"genre": meme_genre, "limit": 28},
-                    {"genre": "全题材通用", "limit": 24},
-                    {"source_type": "trending", "limit": 10},
+                    {"genre": meme_genre, "novel_usable": 1, "limit": 28},
+                    {"genre": "全题材通用", "novel_usable": 1, "limit": 24},
+                    {"source_type": "trending", "novel_usable": 1, "limit": 10},
                 ):
                     r = client.get(f"{cfg['url']}/api/memes", params=params, headers=hdrs)
                     if r.status_code == 200:
@@ -258,7 +262,7 @@ def fetch_memes_for_chapter(
                     for sc in scenes:
                         r = client.get(
                             f"{cfg['url']}/api/memes",
-                            params={"scene": sc, "limit": 24},
+                            params={"scene": sc, "novel_usable": 1, "limit": 24},
                             headers=hdrs,
                         )
                         if r.status_code == 200:
@@ -270,14 +274,14 @@ def fetch_memes_for_chapter(
                         if str(m.get("term") or "").strip() and str(m.get("term") or "").strip() not in cooled
                     }
                     if len(uncooled_after) < max(heavy_floor, min_pool):
-                        r = client.get(f"{cfg['url']}/api/memes", params={"limit": 36}, headers=hdrs)
+                        r = client.get(f"{cfg['url']}/api/memes", params={"novel_usable": 1, "limit": 36}, headers=hdrs)
                         if r.status_code == 200:
                             candidates.extend(r.json().get("items") or [])
                             source = "meme-kb"
         except Exception as e:
             logger.warning("meme-kb fetch failed, using fallback memes: %s", e)
 
-    # Deduplicate & filter book-cooled memes
+    # Deduplicate & filter book-cooled memes (and defensively exclude non-novel-usable memes)
     seen: Set[str] = set()
     fresh: List[Dict[str, Any]] = []
 
@@ -285,6 +289,10 @@ def fetch_memes_for_chapter(
 
     def _ingest(pool: List[Dict[str, Any]]) -> None:
         for m in pool:
+            if m.get("novel_usable") is False:
+                continue
+            if str(m.get("usage_type") or "") in ("news_event", "niche_media"):
+                continue
             term = str(m.get("term") or "").strip()
             if not term or term in seen or term in cooled:
                 continue

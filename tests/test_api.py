@@ -1703,6 +1703,89 @@ def test_v3_2_scene_tags_normalization_and_heavy_meme_pool_union_floor(client: T
     assert set(returned_terms).isdisjoint(set(cooled_terms))
 
 
+def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monkeypatch):
+    import httpx
+    from app import meme_bridge
+    from app.config import CHAPTER_SCENES, GENRE_TO_MEME_GENRE, normalize_scene_tags
+
+    # 1. Verify 9-genre 1:1 mapping & 12-scene normalization
+    assert len(CHAPTER_SCENES) == 12
+    assert GENRE_TO_MEME_GENRE["规则怪谈"] == "规则悬疑"
+    assert GENRE_TO_MEME_GENRE["历史脑洞"] == "历史架空"
+    assert GENRE_TO_MEME_GENRE["年代重生"] == "年代市井"
+
+    norm = normalize_scene_tags(["中式民俗诡异", "天幕直播热评"])
+    assert "细思极恐" in norm
+    assert "弹幕刷屏" in norm
+
+    # 2. Verify meme_bridge passes novel_usable=1 on every request & defensively drops news_event items
+    captured_params = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "total": 2,
+                "items": [
+                    {
+                        "term": "规则就是用来卡Bug的",
+                        "meaning": "反向利用规则",
+                        "example_dialogue": "倒着走不就行了？",
+                        "source_type": "classic",
+                        "usage_type": "expression",
+                        "novel_usable": True,
+                        "genre_tags": ["规则悬疑"],
+                        "scene_tags": ["细思极恐"],
+                    },
+                    {
+                        "term": "某明星官宣离婚引发热议",
+                        "meaning": "新闻事件",
+                        "example_dialogue": "",
+                        "source_type": "trending",
+                        "usage_type": "news_event",
+                        "novel_usable": False,
+                        "genre_tags": ["全题材通用"],
+                        "scene_tags": ["恋爱吃瓜"],
+                    },
+                ],
+            }
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None, headers=None):
+            captured_params.append((url, dict(params or {})))
+            return _FakeResp()
+
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "https://meme.test", "api_key": "k"})
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    meme_bridge.clear_inflight_meme_leases()
+
+    res = meme_bridge.fetch_memes_for_chapter(
+        book_id=99,
+        genre="规则怪谈",
+        scene_tags=["中式民俗诡异"],
+        query="午夜怪谈",
+        current_chapter_no=1,
+        meme_intensity="medium",
+    )
+    assert res["source"] == "meme-kb"
+    assert captured_params and all(p.get("novel_usable") == 1 for _, p in captured_params)
+    assert any(p.get("genre") == "规则悬疑" and p.get("scene") == "细思极恐" for _, p in captured_params)
+    terms = [m["term"] for m in res["items"]]
+    assert "规则就是用来卡Bug的" in terms
+    assert "某明星官宣离婚引发热议" not in terms
+
+
+
 
 
 
