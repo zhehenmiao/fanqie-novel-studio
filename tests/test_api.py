@@ -987,6 +987,67 @@ def test_skill_2_0_global_rules_and_existing_book_rebind(client: TestClient, mon
     assert up.status_code == 200 and up.json()["count"] >= 10
 
 
+def test_book_lifecycle_status_writing_paused_completed_dropped(client: TestClient, monkeypatch):
+    from app import meme_bridge
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_lifecycle"})
+    writer_h = {"Authorization": "Bearer fnw_lifecycle"}
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
+
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "完结与停更生命周期测试",
+            "genre": "都市脑洞",
+            "chapters": [{"chapter_no": 1, "title": "第一章测试"}],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+    assert bk["book"]["status"] == "writing" and bk["book"]["paused"] == 0
+
+    # Invalid status rejected with 400
+    bad = client.patch(f"/api/agent/books/{bid}", headers=writer_h, json={"status": "unknown_state"})
+    assert bad.status_code == 400
+
+    # Writing Agent marks book completed -> paused=1, skipped by next-task, no matrix alerts
+    r_done = client.patch(f"/api/agent/books/{bid}", headers=writer_h, json={"status": "completed"})
+    assert r_done.status_code == 200
+    assert r_done.json()["item"]["status"] == "completed"
+    assert r_done.json()["item"]["paused"] == 1
+
+    ov_done = client.get("/api/matrix/overview", headers=writer_h).json()
+    assert ov_done["alert_count"] == 0
+    assert ov_done["outline_alert_count"] == 0
+    assert ov_done["items"][0]["buffer_alert"] == "completed"
+    assert ov_done["items"][0]["outline_alert"] is False
+
+    nxt_none = client.get("/api/agent/next-task", headers=writer_h).json()
+    assert nxt_none["has_task"] is False
+
+    # Mark paused & dropped -> also excluded from next-task and alerts
+    for st in ("paused", "dropped"):
+        r_st = client.patch(f"/api/agent/books/{bid}", headers=writer_h, json={"status": st})
+        assert r_st.status_code == 200
+        assert r_st.json()["item"]["status"] == st
+        assert r_st.json()["item"]["paused"] == 1
+        ov = client.get("/api/matrix/overview", headers=writer_h).json()
+        assert ov["items"][0]["buffer_alert"] == st
+        assert ov["alert_count"] == 0
+        assert client.get("/api/agent/next-task", headers=writer_h).json()["has_task"] is False
+
+    # Resume back to writing -> paused=0, picked up by next-task again
+    r_resume = client.patch(f"/api/agent/books/{bid}", headers=writer_h, json={"status": "writing"})
+    assert r_resume.status_code == 200
+    assert r_resume.json()["item"]["status"] == "writing"
+    assert r_resume.json()["item"]["paused"] == 0
+    nxt_ok = client.get("/api/agent/next-task", headers=writer_h).json()
+    assert nxt_ok["has_task"] is True and nxt_ok["book"]["id"] == bid
+
+
+
 
 
 

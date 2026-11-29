@@ -529,6 +529,21 @@ def get_book(book_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, 
 
 
 def update_book(book_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    norm = dict(patch)
+    # Keep `status` (writing/paused/completed/dropped) and `paused` cleanly synchronized
+    if "status" in norm and norm["status"] is not None:
+        st_val = str(norm["status"]).strip().lower()
+        if st_val in ("writing", "paused", "completed", "dropped"):
+            norm["status"] = st_val
+            norm["paused"] = st_val != "writing"
+    elif "paused" in norm and norm["paused"] is not None:
+        cur = get_book(book_id, db_path=db_path)
+        if norm["paused"]:
+            if not cur or cur.get("status") == "writing":
+                norm["status"] = "paused"
+        else:
+            norm["status"] = "writing"
+
     allowed = {
         "title", "alt_titles", "mode", "genre", "skill_preset_id", "extra_skill_ids", "meme_intensity",
         "meme_cooldown_chapters", "target_words_per_chapter", "min_words_per_chapter", "max_words_per_chapter",
@@ -537,7 +552,7 @@ def update_book(book_id: int, patch: Dict[str, Any], db_path: Optional[str] = No
     }
     sets: List[str] = []
     vals: List[Any] = []
-    for k, v in patch.items():
+    for k, v in norm.items():
         if k not in allowed or v is None:
             continue
         if k in ("alt_titles", "tags", "extra_skill_ids"):
@@ -1351,10 +1366,17 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
             total_words = int(stats["total_words"] or 0)
             daily = max(1, int(b["daily_target_chapters"] or 2))
             min_buf = max(0, int(b["min_buffer_chapters"] or 6))
-            paused = bool(b["paused"]) or b.get("status") in ("paused", "completed", "dropped")
-            deficit = max(0, min_buf - ready_cnt) if not paused else 0
+            book_status = str(b.get("status") or "writing")
+            if bool(b["paused"]) and book_status == "writing":
+                book_status = "paused"
+            inactive = bool(b["paused"]) or book_status in ("paused", "completed", "dropped")
+            deficit = max(0, min_buf - ready_cnt) if not inactive else 0
 
-            if paused:
+            if book_status == "completed":
+                alert = "completed"
+            elif book_status == "dropped":
+                alert = "dropped"
+            elif inactive:
                 alert = "paused"
             elif ready_cnt == 0:
                 alert = "critical"
@@ -1363,12 +1385,14 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
             else:
                 alert = "ok"
 
-            urgency = 0 if (paused or not nxt) else ((1000 if deficit > 0 else 0) + deficit * 25 + int(b["priority"]) * 10 - ready_cnt)
-            outline_alert = (not paused) and (outline_cnt <= 2)
+            urgency = 0 if (inactive or not nxt) else ((1000 if deficit > 0 else 0) + deficit * 25 + int(b["priority"]) * 10 - ready_cnt)
+            outline_alert = (not inactive) and (outline_cnt <= 2)
             outline_alert_msg = f"🟠 仅剩 {outline_cnt} 章待写细纲，建议自动续写下 8 章" if outline_alert else ""
             items.append(
                 {
                     **b,
+                    "status": book_status,
+                    "paused": inactive,
                     "chapters_total": int(stats["ch_total"] or 0),
                     "chapters_written": int(stats["ch_written"] or 0),
                     "chapters_ready": ready_cnt,
@@ -1388,7 +1412,8 @@ def get_matrix_overview(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
                     "milestone_pct_100k": min(100, round(total_words / 1000)),
                 }
             )
-        items.sort(key=lambda x: (x["paused"], -x["urgency_score"], -x["priority"], x["id"]))
+        status_rank = {"writing": 0, "paused": 1, "completed": 2, "dropped": 3}
+        items.sort(key=lambda x: (status_rank.get(x["status"], 1), -x["urgency_score"], -x["priority"], x["id"]))
         return items
 
 

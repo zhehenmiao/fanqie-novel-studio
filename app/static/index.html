@@ -293,7 +293,8 @@
     }
     .matrix-card.alert-critical { border-color: #F4B4B4; background: #FFF7F7; }
     .matrix-card.alert-low { border-color: #F3D18C; background: #FFFBF0; }
-    .matrix-card.alert-paused { opacity: 0.65; }
+    .matrix-card.alert-paused, .matrix-card.alert-dropped { opacity: 0.65; }
+    .matrix-card.alert-completed { border-color: #B7D4FF; background: #F4F8FF; }
     .rev-item {
       border: 1px solid var(--border);
       border-radius: 11px;
@@ -724,9 +725,20 @@
           <a id="bmCoverDownload" href="" download style="font-size:12px;color:var(--tomato);text-decoration:none;font-weight:700">⬇️ 下载书封 PNG</a>
         </div>
         <div style="flex:1;min-width:260px">
-          <div class="form-group">
-            <label>书名</label>
-            <input type="text" id="bmTitle" />
+          <div class="form-row">
+            <div class="form-group" style="flex:1.6">
+              <label>书名</label>
+              <input type="text" id="bmTitle" />
+            </div>
+            <div class="form-group" style="flex:1;min-width:130px">
+              <label>📌 连载状态</label>
+              <select id="bmStatus">
+                <option value="writing">✍️ 连载中</option>
+                <option value="paused">⏸️ 停更/暂停</option>
+                <option value="completed">🏁 已完结</option>
+                <option value="dropped">🛑 已弃坑</option>
+              </select>
+            </div>
           </div>
           <div id="bmAltTitles" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px"></div>
           <div class="form-group">
@@ -1267,7 +1279,14 @@
       if (!b) return;
       const ts = encodeURIComponent(b.updated_at || '');
       document.getElementById('sideCover').src = b.cover_url ? `${b.cover_url}?v=${ts}` : '';
-      document.getElementById('sideTitle').textContent = b.title;
+      const stMapBook = {
+        writing: ['b-ready', '连载中'],
+        paused: ['b-outline', '停更'],
+        completed: ['b-published', '已完结'],
+        dropped: ['b-red', '已弃坑'],
+      };
+      const [bCls, bTxt] = stMapBook[b.status] || ['b-ready', b.status || '连载中'];
+      document.getElementById('sideTitle').innerHTML = `${esc(b.title)} <span class="badge ${bCls}" style="font-size:10px;vertical-align:middle">${bTxt}</span>`;
       document.getElementById('sideMeta').innerHTML =
         `${esc(b.genre)} · ${b.mode === 'short_story' ? '短故事' : '长篇连载'}<br>` +
         `已写 ${b.chapters_written}/${b.chapters_total} 章 · 共 ${b.total_words} 字`;
@@ -1579,7 +1598,9 @@
           critical: '<span class="badge b-red">🔴 0存稿断更告急</span>',
           low: '<span class="badge b-yellow">🟡 低于警戒线</span>',
           ok: '<span class="badge b-green">🟢 存稿充裕</span>',
-          paused: '<span class="badge b-outline">⏸️ 已暂停调度</span>',
+          paused: '<span class="badge b-outline">⏸️ 已停更</span>',
+          completed: '<span class="badge b-published">🏁 已完结</span>',
+          dropped: '<span class="badge b-red">🛑 已弃坑</span>',
         };
         box.innerHTML = items.map((b, idx) => `
           <div class="matrix-card alert-${b.buffer_alert}">
@@ -1592,7 +1613,7 @@
               <div style="font-size:11.5px;color:var(--muted);line-height:1.55">
                 ${esc(b.genre)} · 总字数 <strong>${b.total_words}</strong>（2万申签 ${b.milestone_pct_20k}% / 10万首秀 ${b.milestone_pct_100k}%）<br>
                 🟢 待发 <strong>${b.chapters_ready}</strong> 章（可撑 ${b.days_of_buffer} 天） · 📝 待写细纲 ${b.chapters_outline} 章 · ✅ 已发 ${b.chapters_published} 章
-                ${b.next_unwritten_chapter_no ? ` · 下一待写：第${b.next_unwritten_chapter_no}章` : ' · ⚠️ 需续写细纲'}
+                ${b.status === 'completed' ? ' · 🏁 本书已完结' : (b.next_unwritten_chapter_no ? ` · 下一待写：第${b.next_unwritten_chapter_no}章` : ' · ⚠️ 需续写细纲')}
               </div>
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px">
@@ -1600,7 +1621,12 @@
               <label>日更<input type="number" id="mxDaily_${b.id}" value="${b.daily_target_chapters}" min="1" max="10" style="width:46px;padding:3px 5px;margin-left:2px" /></label>
               <label>警戒<input type="number" id="mxBuf_${b.id}" value="${b.min_buffer_chapters}" min="0" max="60" style="width:48px;padding:3px 5px;margin-left:2px" title="待发少于此章数自动告警优先补稿" /></label>
               <button class="btn-sm btn-primary" onclick="saveMatrixBook(${b.id})">存</button>
-              <button class="btn-sm" onclick="togglePauseMatrixBook(${b.id}, ${!b.paused})">${b.paused ? '▶️启用' : '⏸️暂停'}</button>
+              <select onchange="setMatrixBookStatus(${b.id}, this.value)" style="padding:3px 6px;font-size:11.5px" title="切换本书连载/停更/完结/弃坑状态">
+                <option value="writing" ${b.status==='writing'?'selected':''}>✍️ 连载中</option>
+                <option value="paused" ${b.status==='paused'?'selected':''}>⏸️ 停更</option>
+                <option value="completed" ${b.status==='completed'?'selected':''}>🏁 已完结</option>
+                <option value="dropped" ${b.status==='dropped'?'selected':''}>🛑 已弃坑</option>
+              </select>
               <button class="btn-sm btn-soft" onclick="closeModal('matrixModal');loadBooks(${b.id})">编辑</button>
             </div>
           </div>`).join('');
@@ -1620,11 +1646,13 @@
       await openMatrixModal();
       refreshMatrixAlertBadge();
     }
-    async function togglePauseMatrixBook(bookId, paused) {
-      await api(`/api/books/${bookId}`, { method: 'PATCH', body: JSON.stringify({ paused }) });
-      showToast(paused ? '⏸️ 已暂停该书的 Agent 自动派单' : '▶️ 已恢复该书自动派单');
+    async function setMatrixBookStatus(bookId, newStatus) {
+      await api(`/api/books/${bookId}`, { method: 'PATCH', body: JSON.stringify({ status: newStatus }) });
+      const labels = { writing: '✍️ 已恢复连载派单', paused: '⏸️ 已设为停更（跳过自动派单）', completed: '🏁 已标记完结（归档不再催稿）', dropped: '🛑 已标记弃坑止损' };
+      showToast(labels[newStatus] || '状态已更新');
       await openMatrixModal();
       refreshMatrixAlertBadge();
+      if (state.book && state.book.id === bookId) await selectBook(bookId);
     }
 
     // ---------- Chapter Revision Snapshots & Rollback ----------
@@ -2143,6 +2171,7 @@
       document.getElementById('bmCoverUploadStatus').textContent = '';
       document.getElementById('bmCoverStyle').value = (b.cover_style && b.cover_style !== 'custom') ? b.cover_style : 'urban_neon';
       document.getElementById('bmTitle').value = b.title || '';
+      if (document.getElementById('bmStatus')) document.getElementById('bmStatus').value = b.status || (b.paused ? 'paused' : 'writing');
       if (document.getElementById('bmSkill')) document.getElementById('bmSkill').value = b.skill_preset_id || 'fanqie_brainhole';
       const exSet = new Set(b.extra_skill_ids || []);
       const exBox = document.getElementById('bmExtraSkills');
@@ -2176,6 +2205,7 @@
         method: 'PATCH',
         body: JSON.stringify({
           title: document.getElementById('bmTitle').value.trim(),
+          status: document.getElementById('bmStatus').value,
           skill_preset_id: primarySkill,
           extra_skill_ids: extraSkills,
           meme_intensity: document.getElementById('bmIntensity').value,

@@ -971,9 +971,15 @@ def get_book_detail(book_id: int):
     }
 
 
+VALID_BOOK_STATUSES = {"writing", "paused", "completed", "dropped"}
+
+
 @app.patch("/api/books/{book_id}", dependencies=[Depends(verify_admin_auth)])
 def patch_book(book_id: int, req: BookUpdateReq):
-    updated = update_book(book_id, req.model_dump(exclude_unset=True))
+    patch = req.model_dump(exclude_unset=True)
+    if "status" in patch and patch["status"] not in VALID_BOOK_STATUSES:
+        raise HTTPException(status_code=400, detail="无效状态，仅支持 writing / paused / completed / dropped")
+    updated = update_book(book_id, patch)
     if not updated:
         raise HTTPException(status_code=404, detail="未找到该书")
     return {"ok": True, "item": updated}
@@ -1570,10 +1576,16 @@ def agent_create_book(req: AgentBookInitReq):
 
 @app.patch("/api/agent/books/{book_id}", dependencies=[Depends(require_writer_perm("writer.books_write"))])
 def agent_patch_book(book_id: int, req: BookUpdateReq):
-    """Allow Server Writing Agent to update Story Bible, blurb, tags, etc."""
-    updated = update_book(book_id, req.model_dump(exclude_unset=True))
+    """Allow Server Writing Agent to update Story Bible, blurb, tags, Skill binding, or book lifecycle status (writing/paused/completed/dropped)."""
+    patch = req.model_dump(exclude_unset=True)
+    if "status" in patch and patch["status"] not in VALID_BOOK_STATUSES:
+        raise HTTPException(status_code=400, detail="无效状态，仅支持 writing / paused / completed / dropped")
+    updated = update_book(book_id, patch)
     if not updated:
         raise HTTPException(status_code=404, detail="未找到该书")
+    if "status" in patch:
+        labels = {"writing": "恢复连载", "paused": "停更暂停", "completed": "标记完结", "dropped": "弃坑止损"}
+        add_task_log("agent_book_status", "success", f"[写稿 Agent] 《{updated['title']}》状态变更为：{labels.get(updated['status'], updated['status'])}")
     return {"ok": True, "item": updated}
 
 
