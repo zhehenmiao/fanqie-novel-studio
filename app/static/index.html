@@ -2383,13 +2383,15 @@
             const msHtml = (c.milestones || []).length ? `<div style="margin-top:3px;font-size:11px;color:#475569"><strong>恩怨/历程：</strong>${esc(c.milestones.join('；'))}</div>` : '';
             const nextTier = c.tier === 'archived' ? 'supporting' : 'archived';
             const stDisplay = statusLabel[c.status] || c.status || '活跃';
-            const hasAff = typeof c.affinity === 'number' && c.affinity >= 0;
+            const roleTxt = String(c.role || '');
+            const isProtag = roleTxt.includes('主角') || roleTxt.includes('男主');
+            const hasAff = !isProtag && typeof c.affinity === 'number' && c.affinity >= 0;
             const affThemes = {
               romance: { icon: '💘', label: '亲密度', bg: '#FFF5F7', border: '#FECDD3', text: '#BE123C', pillBg: '#FFE4E6', pillText: '#9F1239', track: '#FFE4E6', grad: 'linear-gradient(90deg,#FB7185,#E11D48)', btnBorder: '#FDA4AF' },
               bond:    { icon: '🤝', label: '羁绊忠诚', bg: '#F0FDF9', border: '#99F6E4', text: '#0F766E', pillBg: '#CCFBF1', pillText: '#115E59', track: '#CCFBF1', grad: 'linear-gradient(90deg,#14B8A6,#0284C7)', btnBorder: '#5EEAD4' },
               rivalry: { icon: '⚔️', label: '仇恨敌意', bg: '#FEF2F2', border: '#FECACA', text: '#B91C1C', pillBg: '#FEE2E2', pillText: '#991B1B', track: '#FEE2E2', grad: 'linear-gradient(90deg,#F97316,#DC2626)', btnBorder: '#FCA5A5' },
             };
-            const aType = affThemes[c.affinity_type] ? c.affinity_type : ((c.role || '').includes('反派') ? 'rivalry' : ((c.role || '').includes('女主') ? 'romance' : 'bond'));
+            const aType = affThemes[c.affinity_type] ? c.affinity_type : (roleTxt.includes('反派') ? 'rivalry' : (roleTxt.includes('女主') ? 'romance' : 'bond'));
             const th = affThemes[aType];
             const affHtml = hasAff ? `
               <div style="margin:6px 0 4px;padding:6px 8px;border-radius:8px;background:${th.bg};border:1px solid ${th.border}">
@@ -2404,7 +2406,7 @@
                   <div style="height:100%;width:${Math.max(0, Math.min(100, c.affinity))}%;background:${th.grad};border-radius:999px"></div>
                 </div>
               </div>` : '';
-            const enableAffBtn = (!hasAff && c.role !== '主角')
+            const enableAffBtn = (!hasAff && !isProtag)
               ? `<button class="btn-sm" style="padding:1px 6px;color:${th.text};border-color:${th.btnBorder}" onclick="enableCharAffinity(${c.id}, '${aType}')" title="开启${th.label}进度条">${th.icon}+${th.label.slice(0,2)}</button>`
               : '';
             return `

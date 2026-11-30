@@ -24,7 +24,9 @@ from app.db import (
     get_all_app_settings,
     get_book,
     get_chapter,
+    is_heroine_or_core_bond_role,
     is_inactive_char_status,
+    is_protagonist_role,
     list_book_metrics,
     list_chapters,
     list_characters,
@@ -251,7 +253,9 @@ def run_post_submit_maintenance(
                 '    "ooc_notes": ["主角或核心角色明显人设崩塌，无则空数组"]\n'
                 "  }\n"
                 "}\n"
-                "严禁把路人甲/保安/服务员/黑衣人等泛称龙套加入 character_updates；仅提取真正有姓名且有状态变化的角色。"
+                "严禁把路人甲/保安/服务员/黑衣人等泛称龙套加入 character_updates；仅提取真正有姓名且有状态变化的角色。\n"
+                "【亲密度/关系值铁律】1) 严禁给「主角/男主」本人输出 affinity_delta / affinity_stage（恒填 0 与空字符串）；"
+                "2) 对于档案中 affinity == -1（未开启追踪）的普通配角或反派，默认保持 affinity_delta: 0 与空 affinity_stage，不自动新开亲密度条；仅对已有亲密度（affinity >= 0）或明确标注为女主/核心羁绊的角色才输出关系增减。"
             )
             user_p = (
                 f"【书名】《{book['title']}》第{ch_no}章《{ch['title']}》\n"
@@ -294,6 +298,25 @@ def run_post_submit_maintenance(
                         continue
 
                     safe_cu = dict(cu)
+                    eff_role = str((existing or {}).get("role") or safe_cu.get("role") or "").strip()
+                    in_role = str(safe_cu.get("role") or "").strip()
+
+                    # Guardrail 4a: Never write affinity / affinity_stage for protagonist (role containing 主角 / 男主)
+                    if is_protagonist_role(eff_role) or is_protagonist_role(in_role):
+                        for _ak in ("affinity", "affinity_delta", "affinity_type", "affinity_stage"):
+                            safe_cu.pop(_ak, None)
+                    # Guardrail 4b: Do NOT auto-open affinity bar on untracked (affinity == -1) ordinary supporting/villain characters;
+                    # only update if already tracked (affinity >= 0) or explicitly tagged as heroine / core bond character
+                    elif existing:
+                        cur_aff = int(existing.get("affinity", -1))
+                        if cur_aff < 0 and not (is_heroine_or_core_bond_role(eff_role) or is_heroine_or_core_bond_role(in_role)):
+                            for _ak in ("affinity", "affinity_delta", "affinity_type", "affinity_stage"):
+                                safe_cu.pop(_ak, None)
+                    else:
+                        if not is_heroine_or_core_bond_role(in_role):
+                            for _ak in ("affinity", "affinity_delta", "affinity_type", "affinity_stage"):
+                                safe_cu.pop(_ak, None)
+
                     if existing:
                         # Guardrail 2: FORBID auto-archiving or marking dead/jailed/retired on tier='core' characters!
                         if existing.get("tier") == "core":

@@ -1957,6 +1957,96 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     assert boss["affinity_type"] == "rivalry"
     assert boss["affinity_stage"] == "不死不休"
 
+    # 8. Affinity guardrails:
+    #    (a) Protagonist (role containing 主角/男主) ALWAYS stays affinity=-1, affinity_stage=""
+    #    (b) DeepSeek memory daemon skips auto-opening affinity on untracked (affinity==-1) supporting/villain chars,
+    #        while still updating tracked (affinity>=0) chars & explicitly tagged heroines / core-bond chars.
+    from app import memory_daemon
+
+    protag = client.post(
+        f"/api/books/{bk['book']['id']}/characters",
+        headers=admin_h,
+        json={"name": "陈平", "role": "主角/男主", "affinity": 88, "affinity_stage": "自恋"},
+    ).json()["item"]
+    assert protag["affinity"] == -1
+    assert protag["affinity_stage"] == ""
+
+    protag_patch = client.patch(
+        f"/api/characters/{protag['id']}",
+        headers=admin_h,
+        json={"affinity_delta": 15, "affinity_stage": "不应该写入"},
+    ).json()["item"]
+    assert protag_patch["affinity"] == -1
+    assert protag_patch["affinity_stage"] == ""
+
+    untracked_sup = client.post(
+        f"/api/books/{bk['book']['id']}/characters",
+        headers=admin_h,
+        json={"name": "王管事", "role": "配角"},
+    ).json()["item"]
+    assert untracked_sup["affinity"] == -1
+
+    untracked_vil = client.post(
+        f"/api/books/{bk['book']['id']}/characters",
+        headers=admin_h,
+        json={"name": "黑风寨主", "role": "反派"},
+    ).json()["item"]
+    assert untracked_vil["affinity"] == -1
+
+    untracked_bond = client.post(
+        f"/api/books/{bk['book']['id']}/characters",
+        headers=admin_h,
+        json={"name": "林青衣", "role": "核心羁绊/青梅", "affinity": -1},
+    ).json()["item"]
+    assert untracked_bond["affinity"] == -1
+
+    # Prepare chapter content and run memory daemon with mocked DeepSeek response trying to modify everyone's affinity
+    client.patch(
+        f"/api/chapters/{ch_id}",
+        headers=admin_h,
+        json={"content": "陈平在宗门大殿与苏晚柠、林青衣、玄阴老魔、王管事及黑风寨主正面交锋，众人情绪剧烈起伏。" * 10, "status": "ready"},
+    )
+    monkeypatch.setattr(memory_daemon, "has_llm_configured", lambda db_path=None: True)
+    monkeypatch.setattr(
+        memory_daemon,
+        "_call_deepseek_json",
+        lambda *args, **kwargs: {
+            "chapter_summary": "宗门大殿交锋",
+            "character_updates": [
+                {"name": "陈平", "role": "主角/男主", "affinity_delta": 10, "affinity_stage": "主角自嗨"},
+                {"name": "王管事", "role": "配角", "affinity_delta": 8, "affinity_stage": "略有好感"},
+                {"name": "黑风寨主", "role": "反派", "affinity_delta": 12, "affinity_stage": "怀恨在心"},
+                {"name": "新路人甲叔", "role": "配角", "affinity_delta": 10, "affinity_stage": "泛泛之交"},
+                {"name": "玄阴老魔", "role": "反派", "affinity_delta": 10, "affinity_stage": "彻底破防·死敌"},
+                {"name": "林青衣", "role": "核心羁绊/青梅", "affinity_delta": 10, "affinity_stage": "暗生情愫"},
+                {"name": "新晋圣女", "role": "女主", "affinity_delta": 10, "affinity_stage": "初见惊艳"},
+            ],
+            "audit": {"status": "clean", "continuity_issues": [], "spoiler_risks": [], "compliance_warnings": [], "ooc_notes": []},
+        },
+    )
+    daemon_res = memory_daemon.run_post_submit_maintenance(bk["book"]["id"], ch_id, force=True)
+    assert daemon_res["ok"] is True
+
+    chars_after = {c["name"]: c for c in client.get(f"/api/books/{bk['book']['id']}", headers=admin_h).json()["characters"]}
+    # Protagonist strictly stays -1
+    assert chars_after["陈平"]["affinity"] == -1
+    assert chars_after["陈平"]["affinity_stage"] == ""
+    # Untracked ordinary supporting / villain / newly discovered supporting stay -1 (NOT auto-opened)
+    assert chars_after["王管事"]["affinity"] == -1
+    assert chars_after["王管事"]["affinity_stage"] == ""
+    assert chars_after["黑风寨主"]["affinity"] == -1
+    assert chars_after["黑风寨主"]["affinity_stage"] == ""
+    assert chars_after["新路人甲叔"]["affinity"] == -1
+    assert chars_after["新路人甲叔"]["affinity_stage"] == ""
+    # Already tracked villain (80 + 10 = 90) IS updated!
+    assert chars_after["玄阴老魔"]["affinity"] == 90
+    assert chars_after["玄阴老魔"]["affinity_stage"] == "彻底破防·死敌"
+    # Explicitly tagged core bond (15 + 10 = 25) & newly discovered heroine (15 + 10 = 25) ARE updated!
+    assert chars_after["林青衣"]["affinity"] == 25
+    assert chars_after["林青衣"]["affinity_stage"] == "暗生情愫"
+    assert chars_after["新晋圣女"]["affinity"] == 25
+    assert chars_after["新晋圣女"]["affinity_stage"] == "初见惊艳"
+
 
 
 
