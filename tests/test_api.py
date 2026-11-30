@@ -1940,6 +1940,24 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     pack_aff = client.get(f"/api/agent/writing-pack/{ch_id}", headers=admin_h).json()
     assert "💘亲密度:38/100(嘴硬破防)" in pack_aff["memory_context"]
 
+    # Male ally (bond) and villain (rivalry) automatically get their own relation types & stages
+    bro = client.post(
+        f"/api/books/{bk['book']['id']}/characters",
+        headers=admin_h,
+        json={"name": "赵大虎", "role": "重要配角", "affinity": 72},
+    ).json()["item"]
+    assert bro["affinity_type"] == "bond"
+    assert bro["affinity_stage"] == "过命交情"
+
+    boss = client.post(
+        f"/api/books/{bk['book']['id']}/characters",
+        headers=admin_h,
+        json={"name": "玄阴老魔", "role": "反派", "affinity": 80},
+    ).json()["item"]
+    assert boss["affinity_type"] == "rivalry"
+    assert boss["affinity_stage"] == "不死不休"
+
+
 
 
 

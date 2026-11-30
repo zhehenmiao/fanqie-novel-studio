@@ -77,6 +77,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 status TEXT NOT NULL DEFAULT '活跃',
                 notes TEXT NOT NULL DEFAULT '',
                 affinity INTEGER NOT NULL DEFAULT -1,
+                affinity_type TEXT NOT NULL DEFAULT 'romance',
                 affinity_stage TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -334,6 +335,8 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE characters ADD COLUMN last_seen_chapter INTEGER NOT NULL DEFAULT 0")
         if "affinity" not in char_cols:
             conn.execute("ALTER TABLE characters ADD COLUMN affinity INTEGER NOT NULL DEFAULT -1")
+        if "affinity_type" not in char_cols:
+            conn.execute("ALTER TABLE characters ADD COLUMN affinity_type TEXT NOT NULL DEFAULT 'romance'")
         if "affinity_stage" not in char_cols:
             conn.execute("ALTER TABLE characters ADD COLUMN affinity_stage TEXT NOT NULL DEFAULT ''")
 
@@ -757,9 +760,42 @@ def normalize_char_tier(tier: Optional[str], role: str = "") -> str:
     return "core" if _is_core_role(role) else "supporting"
 
 
-def default_affinity_stage(score: int) -> str:
+VALID_AFFINITY_TYPES = {"romance", "bond", "rivalry"}
+
+
+def infer_affinity_type(role: str) -> str:
+    r = str(role or "")
+    if any(k in r for k in ("反派", "敌", "死敌", "宿敌", "boss", "BOSS")):
+        return "rivalry"
+    if any(k in r for k in ("女主", "后宫", "红颜", "道侣", "青梅")):
+        return "romance"
+    return "bond"
+
+
+def default_affinity_stage(score: int, affinity_type: str = "romance") -> str:
     if score < 0:
         return ""
+    atype = affinity_type if affinity_type in VALID_AFFINITY_TYPES else "romance"
+    if atype == "bond":
+        if score <= 20:
+            return "点头之交"
+        if score <= 45:
+            return "利益搭档"
+        if score <= 65:
+            return "并肩战友"
+        if score <= 85:
+            return "过命交情"
+        return "死忠心腹"
+    if atype == "rivalry":
+        if score <= 20:
+            return "略有摩擦"
+        if score <= 45:
+            return "结下梁子"
+        if score <= 65:
+            return "势同水火"
+        if score <= 85:
+            return "不死不休"
+        return "彻底破防·死敌"
     if score <= 20:
         return "针锋试探"
     if score <= 45:
@@ -788,8 +824,10 @@ def _character_row(row: sqlite3.Row) -> Dict[str, Any]:
     raw_aff = d.get("affinity")
     aff = -1 if raw_aff is None else int(raw_aff)
     d["affinity"] = -1 if aff < 0 else min(100, aff)
+    raw_type = str(d.get("affinity_type") or "").strip().lower()
+    d["affinity_type"] = raw_type if raw_type in VALID_AFFINITY_TYPES else infer_affinity_type(d.get("role", ""))
     raw_stage = str(d.get("affinity_stage") or "").strip()
-    d["affinity_stage"] = raw_stage or (default_affinity_stage(d["affinity"]) if d["affinity"] >= 0 else "")
+    d["affinity_stage"] = raw_stage or (default_affinity_stage(d["affinity"], d["affinity_type"]) if d["affinity"] >= 0 else "")
     return d
 
 
@@ -1023,6 +1061,8 @@ def upsert_character_with_diff(
 
             norm_status_in = normalize_char_status(data.get("status")) if str(data.get("status") or "").strip() else ""
             old_aff = int(ex.get("affinity", -1))
+            in_atype = str(data.get("affinity_type") or "").strip().lower()
+            final_atype = in_atype if in_atype in VALID_AFFINITY_TYPES else str(ex.get("affinity_type") or infer_affinity_type(ex.get("role", "")))
             final_aff = old_aff
             if data.get("affinity") is not None:
                 v_aff = int(data["affinity"])
@@ -1033,16 +1073,17 @@ def upsert_character_with_diff(
                     base_aff = old_aff if old_aff >= 0 else 15
                     final_aff = max(0, min(100, base_aff + delta_aff))
             if final_aff != old_aff:
-                stats_diffs.append({"key": "亲密度", "old": old_aff if old_aff >= 0 else None, "new": final_aff if final_aff >= 0 else None, "action": "updated"})
+                diff_lbl = {"romance": "亲密度", "bond": "羁绊忠诚", "rivalry": "仇恨敌意"}.get(final_atype, "亲密度")
+                stats_diffs.append({"key": diff_lbl, "old": old_aff if old_aff >= 0 else None, "new": final_aff if final_aff >= 0 else None, "action": "updated"})
             in_stage = str(data.get("affinity_stage") or "").strip()[:30]
             if final_aff < 0:
                 final_stage = ""
             elif in_stage:
                 final_stage = in_stage
-            elif final_aff != old_aff:
-                final_stage = default_affinity_stage(final_aff)
+            elif final_aff != old_aff or final_atype != ex.get("affinity_type"):
+                final_stage = default_affinity_stage(final_aff, final_atype)
             else:
-                final_stage = str(ex.get("affinity_stage") or "") or default_affinity_stage(final_aff)
+                final_stage = str(ex.get("affinity_stage") or "") or default_affinity_stage(final_aff, final_atype)
 
             conn.execute(
                 """
@@ -1062,6 +1103,7 @@ def upsert_character_with_diff(
                     milestones = ?,
                     last_seen_chapter = ?,
                     affinity = ?,
+                    affinity_type = ?,
                     affinity_stage = ?,
                     updated_at = ?
                 WHERE id = ?
@@ -1082,6 +1124,7 @@ def upsert_character_with_diff(
                     json.dumps(new_milestones, ensure_ascii=False),
                     final_last_seen,
                     final_aff,
+                    final_atype,
                     final_stage,
                     ts,
                     existing_row["id"],
@@ -1106,6 +1149,8 @@ def upsert_character_with_diff(
             chapter_no=chapter_no,
         )
         last_seen_val = max(int(data.get("last_seen_chapter") or 0), chapter_no)
+        raw_atype_in = str(data.get("affinity_type") or "").strip().lower()
+        atype_init = raw_atype_in if raw_atype_in in VALID_AFFINITY_TYPES else infer_affinity_type(role_val)
         if data.get("affinity") is not None:
             v_aff = int(data["affinity"])
             aff_init = -1 if v_aff < 0 else min(100, v_aff)
@@ -1115,7 +1160,7 @@ def upsert_character_with_diff(
             aff_init = 20
         else:
             aff_init = -1
-        stage_init = str(data.get("affinity_stage") or "").strip()[:30] or (default_affinity_stage(aff_init) if aff_init >= 0 else "")
+        stage_init = str(data.get("affinity_stage") or "").strip()[:30] or (default_affinity_stage(aff_init, atype_init) if aff_init >= 0 else "")
 
         cur = conn.execute(
             """
@@ -1123,8 +1168,8 @@ def upsert_character_with_diff(
                 book_id, name, role, personality, appearance, realm_or_level,
                 location, relationships, items_or_abilities, status, notes,
                 tier, aliases, stats_json, milestones, last_seen_chapter,
-                affinity, affinity_stage, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                affinity, affinity_type, affinity_stage, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 book_id,
@@ -1144,6 +1189,7 @@ def upsert_character_with_diff(
                 json.dumps(milestones_init, ensure_ascii=False),
                 last_seen_val,
                 aff_init,
+                atype_init,
                 stage_init,
                 ts,
                 ts,
@@ -1198,6 +1244,15 @@ def update_character(char_id: int, patch: Dict[str, Any], db_path: Optional[str]
     if patch.get("last_seen_chapter") is not None:
         sets.append("last_seen_chapter = ?")
         vals.append(max(0, int(patch["last_seen_chapter"])))
+    eff_atype = str(existing.get("affinity_type") or infer_affinity_type(existing.get("role", "")))
+    atype_changed = False
+    if patch.get("affinity_type") is not None:
+        t_in = str(patch["affinity_type"]).strip().lower()
+        if t_in in VALID_AFFINITY_TYPES:
+            eff_atype = t_in
+            atype_changed = True
+            sets.append("affinity_type = ?")
+            vals.append(eff_atype)
     new_aff_val = None
     if patch.get("affinity") is not None:
         v_aff = int(patch["affinity"])
@@ -1216,10 +1271,11 @@ def update_character(char_id: int, patch: Dict[str, Any], db_path: Optional[str]
         st_in = str(patch["affinity_stage"]).strip()[:30]
         eff_aff = new_aff_val if new_aff_val is not None else int(existing.get("affinity", -1))
         sets.append("affinity_stage = ?")
-        vals.append(st_in or (default_affinity_stage(eff_aff) if eff_aff >= 0 else ""))
-    elif new_aff_val is not None:
+        vals.append(st_in or (default_affinity_stage(eff_aff, eff_atype) if eff_aff >= 0 else ""))
+    elif new_aff_val is not None or atype_changed:
+        eff_aff = new_aff_val if new_aff_val is not None else int(existing.get("affinity", -1))
         sets.append("affinity_stage = ?")
-        vals.append(default_affinity_stage(new_aff_val) if new_aff_val >= 0 else "")
+        vals.append(default_affinity_stage(eff_aff, eff_atype) if eff_aff >= 0 else "")
 
     if not sets:
         return existing
@@ -2317,7 +2373,7 @@ def revert_memory_change_log(book_id: int, log_id: int, db_path: Optional[str] =
                 SET role = ?, personality = ?, appearance = ?, realm_or_level = ?,
                     location = ?, relationships = ?, items_or_abilities = ?, status = ?, notes = ?,
                     tier = ?, aliases = ?, stats_json = ?, milestones = ?, last_seen_chapter = ?,
-                    affinity = ?, affinity_stage = ?,
+                    affinity = ?, affinity_type = ?, affinity_stage = ?,
                     updated_at = ?
                 WHERE id = ? AND book_id = ?
                 """,
@@ -2337,6 +2393,7 @@ def revert_memory_change_log(book_id: int, log_id: int, db_path: Optional[str] =
                     json.dumps(prev_char.get("milestones") or [], ensure_ascii=False),
                     int(prev_char.get("last_seen_chapter") or 0),
                     int(prev_char.get("affinity", -1)),
+                    str(prev_char.get("affinity_type") or "romance"),
                     str(prev_char.get("affinity_stage") or ""),
                     ts,
                     int(cid),

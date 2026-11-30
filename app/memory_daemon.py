@@ -217,6 +217,7 @@ def run_post_submit_maintenance(
                     "aliases": c["aliases"],
                     "items_or_abilities": str(c.get("items_or_abilities") or "")[:300],
                     "affinity": c.get("affinity", -1),
+                    "affinity_type": c.get("affinity_type", "romance"),
                     "affinity_stage": c.get("affinity_stage", ""),
                     "stats_json": c["stats_json"],
                     "milestones": c["milestones"][-2:],
@@ -238,7 +239,8 @@ def run_post_submit_maintenance(
                 '"status": "严格英文枚举：active/dormant/injured/jailed/dead/retired", "aliases": ["新外号"], '
                 '"location": "", "realm_or_level": "", '
                 '"items_or_abilities": "若角色原字段冗长(>120字)或道具/能力变更，请去重瘦身仅保留当前有效能力、核心道具与关键身份(严格<=180字，剥离历史过程战绩)，无变化则留空", '
-                '"affinity_delta": 0, "affinity_stage": "仅当与主角有明显暧昧拉扯/吃醋/心动/护短互动时给 -15~+15 亲密度增减与阶段描述，否则填0和空字符串", '
+                '"affinity_type": "romance(暧昧亲密)/bond(兄弟师徒盟友羁绊)/rivalry(反派仇恨敌意)，无变化留空", '
+                '"affinity_delta": 0, "affinity_stage": "仅当与主角关系有明显升温/吃醋/结义/结仇变化时给 -15~+15 增减与阶段描述，否则填0和空字符串", '
                 '"stats_patch": {"key": "新值或null表示已消耗"}, "milestone": "25字以内关键恩怨/变化"}\n'
                 "  ],\n"
                 '  "audit": {\n'

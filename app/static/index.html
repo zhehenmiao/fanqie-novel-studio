@@ -941,13 +941,21 @@
       <div class="form-group"><label>与主角关系</label><input type="text" id="chRel" /></div>
       <div class="form-row">
         <div class="form-group">
-          <label>💘 与主角亲密度（0~100，留空=不追踪感情线）</label>
-          <input type="number" id="chAffinity" min="0" max="100" placeholder="如 25（女主/红颜建议填）" />
+          <label>关系条类型</label>
+          <select id="chAffinityType">
+            <option value="romance">💘 亲密度（女主 / 红颜）</option>
+            <option value="bond">🤝 羁绊忠诚（兄弟 / 徒弟 / 盟友）</option>
+            <option value="rivalry">⚔️ 仇恨敌意（反派 / 死敌）</option>
+          </select>
         </div>
         <div class="form-group">
-          <label>情感阶段（留空自动分级）</label>
-          <input type="text" id="chAffinityStage" placeholder="针锋试探 / 嘴硬破防 / 暧昧升温 / 修罗场" />
+          <label>数值（0~100，留空=隐藏不追踪）</label>
+          <input type="number" id="chAffinity" min="0" max="100" placeholder="如 25" />
         </div>
+      </div>
+      <div class="form-group">
+        <label>关系阶段（留空自动按类型分级）</label>
+        <input type="text" id="chAffinityStage" placeholder="亲密：嘴硬破防 / 羁绊：过命交情 / 仇恨：不死不休" />
       </div>
       <input type="hidden" id="chEditId" value="" />
       <div class="modal-footer">
@@ -2376,21 +2384,28 @@
             const nextTier = c.tier === 'archived' ? 'supporting' : 'archived';
             const stDisplay = statusLabel[c.status] || c.status || '活跃';
             const hasAff = typeof c.affinity === 'number' && c.affinity >= 0;
+            const affThemes = {
+              romance: { icon: '💘', label: '亲密度', bg: '#FFF5F7', border: '#FECDD3', text: '#BE123C', pillBg: '#FFE4E6', pillText: '#9F1239', track: '#FFE4E6', grad: 'linear-gradient(90deg,#FB7185,#E11D48)', btnBorder: '#FDA4AF' },
+              bond:    { icon: '🤝', label: '羁绊忠诚', bg: '#F0FDF9', border: '#99F6E4', text: '#0F766E', pillBg: '#CCFBF1', pillText: '#115E59', track: '#CCFBF1', grad: 'linear-gradient(90deg,#14B8A6,#0284C7)', btnBorder: '#5EEAD4' },
+              rivalry: { icon: '⚔️', label: '仇恨敌意', bg: '#FEF2F2', border: '#FECACA', text: '#B91C1C', pillBg: '#FEE2E2', pillText: '#991B1B', track: '#FEE2E2', grad: 'linear-gradient(90deg,#F97316,#DC2626)', btnBorder: '#FCA5A5' },
+            };
+            const aType = affThemes[c.affinity_type] ? c.affinity_type : ((c.role || '').includes('反派') ? 'rivalry' : ((c.role || '').includes('女主') ? 'romance' : 'bond'));
+            const th = affThemes[aType];
             const affHtml = hasAff ? `
-              <div style="margin:6px 0 4px;padding:6px 8px;border-radius:8px;background:#FFF5F7;border:1px solid #FECDD3">
+              <div style="margin:6px 0 4px;padding:6px 8px;border-radius:8px;background:${th.bg};border:1px solid ${th.border}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;font-size:11px">
-                  <span style="font-weight:800;color:#BE123C">💘 亲密度 ${c.affinity}/100 <span class="badge" style="background:#FFE4E6;color:#9F1239;margin-left:3px">${esc(c.affinity_stage || '')}</span></span>
+                  <span style="font-weight:800;color:${th.text}">${th.icon} ${th.label} ${c.affinity}/100 <span class="badge" style="background:${th.pillBg};color:${th.pillText};margin-left:3px">${esc(c.affinity_stage || '')}</span></span>
                   <span style="display:inline-flex;gap:3px">
-                    <button class="btn-sm" style="padding:0 5px;font-size:10px" onclick="adjustCharAffinity(${c.id}, -5)" title="亲密度 -5">-5</button>
-                    <button class="btn-sm" style="padding:0 5px;font-size:10px;background:#FFE4E6;color:#BE123C;border-color:#FDA4AF" onclick="adjustCharAffinity(${c.id}, 5)" title="亲密度 +5">+5</button>
+                    <button class="btn-sm" style="padding:0 5px;font-size:10px" onclick="adjustCharAffinity(${c.id}, -5)" title="${th.label} -5">-5</button>
+                    <button class="btn-sm" style="padding:0 5px;font-size:10px;background:${th.pillBg};color:${th.text};border-color:${th.btnBorder}" onclick="adjustCharAffinity(${c.id}, 5)" title="${th.label} +5">+5</button>
                   </span>
                 </div>
-                <div style="height:6px;border-radius:999px;background:#FFE4E6;overflow:hidden">
-                  <div style="height:100%;width:${Math.max(0, Math.min(100, c.affinity))}%;background:linear-gradient(90deg,#FB7185,#E11D48);border-radius:999px"></div>
+                <div style="height:6px;border-radius:999px;background:${th.track};overflow:hidden">
+                  <div style="height:100%;width:${Math.max(0, Math.min(100, c.affinity))}%;background:${th.grad};border-radius:999px"></div>
                 </div>
               </div>` : '';
             const enableAffBtn = (!hasAff && c.role !== '主角')
-              ? `<button class="btn-sm" style="padding:1px 6px;color:#BE123C;border-color:#FDA4AF" onclick="enableCharAffinity(${c.id})" title="开启与主角亲密度追踪">💘+亲密</button>`
+              ? `<button class="btn-sm" style="padding:1px 6px;color:${th.text};border-color:${th.btnBorder}" onclick="enableCharAffinity(${c.id}, '${aType}')" title="开启${th.label}进度条">${th.icon}+${th.label.slice(0,2)}</button>`
               : '';
             return `
             <div class="mini-card" style="opacity:${c.tier === 'archived' ? '0.68' : '1'}">
@@ -2416,15 +2431,16 @@
           }).join('')
         : '<div style="font-size:12px;color:var(--muted)">暂无人物卡</div>';
     }
-    async function enableCharAffinity(charId) {
-      await api(`/api/characters/${charId}`, { method: 'PATCH', body: JSON.stringify({ affinity: 20 }) });
+    async function enableCharAffinity(charId, aType = 'romance') {
+      const initVal = aType === 'rivalry' ? 25 : 20;
+      const res = await api(`/api/characters/${charId}`, { method: 'PATCH', body: JSON.stringify({ affinity: initVal, affinity_type: aType }) });
       await selectBook(state.book.id);
-      showToast('💘 已开启该角色亲密度追踪（初始 20 · 针锋试探）');
+      if (res.item) showToast(`已开启关系条（${res.item.affinity}/100 · ${res.item.affinity_stage}）`);
     }
     async function adjustCharAffinity(charId, delta) {
       const res = await api(`/api/characters/${charId}`, { method: 'PATCH', body: JSON.stringify({ affinity_delta: delta }) });
       await selectBook(state.book.id);
-      if (res.item) showToast(`💘 ${res.item.name} 亲密度 → ${res.item.affinity}/100（${res.item.affinity_stage}）`);
+      if (res.item) showToast(`${res.item.name} 关系值 → ${res.item.affinity}/100（${res.item.affinity_stage}）`);
     }
     async function toggleCharTier(charId, newTier) {
       await api(`/api/characters/${charId}`, { method: 'PATCH', body: JSON.stringify({ tier: newTier }) });
@@ -2493,6 +2509,7 @@
       document.getElementById('chPers').value = c ? (c.personality || '') : '';
       document.getElementById('chItems').value = c ? (c.items_or_abilities || '') : '';
       document.getElementById('chRel').value = c ? (c.relationships || '') : '';
+      document.getElementById('chAffinityType').value = (c && c.affinity_type) ? c.affinity_type : 'romance';
       document.getElementById('chAffinity').value = (c && typeof c.affinity === 'number' && c.affinity >= 0) ? String(c.affinity) : '';
       document.getElementById('chAffinityStage').value = (c && c.affinity_stage) ? c.affinity_stage : '';
       openModal('charModal');
@@ -2511,6 +2528,7 @@
         personality: document.getElementById('chPers').value.trim(),
         items_or_abilities: document.getElementById('chItems').value.trim(),
         relationships: document.getElementById('chRel').value.trim(),
+        affinity_type: document.getElementById('chAffinityType').value,
         affinity: affVal,
         affinity_stage: document.getElementById('chAffinityStage').value.trim(),
       };

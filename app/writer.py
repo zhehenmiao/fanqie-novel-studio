@@ -525,8 +525,10 @@ def _format_character_card(c: Dict[str, Any], recall_tag: str = "") -> str:
         bits.append(f"关系:{str(c['relationships'])[:100]}")
     aff = int(c.get("affinity", -1)) if c.get("affinity") is not None else -1
     if aff >= 0:
+        atype = str(c.get("affinity_type") or "romance")
+        aff_prefix = {"romance": "💘亲密度", "bond": "🤝羁绊忠诚", "rivalry": "⚔️仇恨敌意"}.get(atype, "💘亲密度")
         stage_s = str(c.get("affinity_stage") or "").strip()
-        bits.append(f"💘亲密度:{aff}/100" + (f"({stage_s})" if stage_s else ""))
+        bits.append(f"{aff_prefix}:{aff}/100" + (f"({stage_s})" if stage_s else ""))
     ms = c.get("milestones") or []
     if ms:
         bits.append("关键恩怨/历程:" + "；".join(str(m)[:50] for m in ms[-4:]))
