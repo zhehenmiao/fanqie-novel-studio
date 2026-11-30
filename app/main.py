@@ -502,6 +502,9 @@ class CharacterReq(BaseModel):
     milestones: Optional[List[str]] = None
     milestones_add: Optional[List[str]] = None
     last_seen_chapter: Optional[int] = None
+    affinity: Optional[int] = Field(default=None, ge=-1, le=100)
+    affinity_delta: Optional[int] = Field(default=None, ge=-30, le=30)
+    affinity_stage: Optional[str] = None
 
 
 class CharacterPatchReq(BaseModel):
@@ -522,6 +525,9 @@ class CharacterPatchReq(BaseModel):
     milestones: Optional[List[str]] = None
     milestones_add: Optional[List[str]] = None
     last_seen_chapter: Optional[int] = None
+    affinity: Optional[int] = Field(default=None, ge=-1, le=100)
+    affinity_delta: Optional[int] = Field(default=None, ge=-30, le=30)
+    affinity_stage: Optional[str] = None
 
 
 class ForeshadowReq(BaseModel):

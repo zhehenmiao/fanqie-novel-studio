@@ -1916,6 +1916,31 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     assert "冷门未置顶梗" not in cur_terms  # unpinned dropped in curated_only mode
     assert "哦对了" not in cur_terms  # anachronistic streamer/LOL meme dropped in 古风宫斗!
 
+    # 7. Verify fanqie_harem_tease Skill 2.0 + character affinity tracking & memory context injection
+    harem_skill = next((s for s in client.get("/api/skills", headers=admin_h).json()["items"] if s["id"] == "fanqie_harem_tease"), None)
+    assert harem_skill is not None
+    assert "高级“不正经”人设" in harem_skill["rules_markdown"]
+
+    c_res = client.post(
+        f"/api/books/{bk['book']['id']}/characters",
+        headers=admin_h,
+        json={"name": "苏晚柠", "role": "女主", "personality": "高冷嘴硬御姐", "relationships": "表面死对头"},
+    ).json()["item"]
+    assert c_res["affinity"] == 20
+    assert c_res["affinity_stage"] == "针锋试探"
+
+    c_up = client.patch(
+        f"/api/characters/{c_res['id']}",
+        headers=admin_h,
+        json={"affinity_delta": 18},
+    ).json()["item"]
+    assert c_up["affinity"] == 38
+    assert c_up["affinity_stage"] == "嘴硬破防"
+
+    pack_aff = client.get(f"/api/agent/writing-pack/{ch_id}", headers=admin_h).json()
+    assert "💘亲密度:38/100(嘴硬破防)" in pack_aff["memory_context"]
+
+
 
 
 

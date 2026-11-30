@@ -939,6 +939,17 @@
       <div class="form-group"><label>性格 / 口头禅</label><input type="text" id="chPers" /></div>
       <div class="form-group"><label>金手指 / 能力 / 道具</label><input type="text" id="chItems" /></div>
       <div class="form-group"><label>与主角关系</label><input type="text" id="chRel" /></div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>💘 与主角亲密度（0~100，留空=不追踪感情线）</label>
+          <input type="number" id="chAffinity" min="0" max="100" placeholder="如 25（女主/红颜建议填）" />
+        </div>
+        <div class="form-group">
+          <label>情感阶段（留空自动分级）</label>
+          <input type="text" id="chAffinityStage" placeholder="针锋试探 / 嘴硬破防 / 暧昧升温 / 修罗场" />
+        </div>
+      </div>
+      <input type="hidden" id="chEditId" value="" />
       <div class="modal-footer">
         <button onclick="closeModal('charModal')">取消</button>
         <button class="btn-primary" onclick="saveCharacter()">保存人物卡</button>
@@ -2364,15 +2375,35 @@
             const msHtml = (c.milestones || []).length ? `<div style="margin-top:3px;font-size:11px;color:#475569"><strong>恩怨/历程：</strong>${esc(c.milestones.join('；'))}</div>` : '';
             const nextTier = c.tier === 'archived' ? 'supporting' : 'archived';
             const stDisplay = statusLabel[c.status] || c.status || '活跃';
+            const hasAff = typeof c.affinity === 'number' && c.affinity >= 0;
+            const affHtml = hasAff ? `
+              <div style="margin:6px 0 4px;padding:6px 8px;border-radius:8px;background:#FFF5F7;border:1px solid #FECDD3">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;font-size:11px">
+                  <span style="font-weight:800;color:#BE123C">💘 亲密度 ${c.affinity}/100 <span class="badge" style="background:#FFE4E6;color:#9F1239;margin-left:3px">${esc(c.affinity_stage || '')}</span></span>
+                  <span style="display:inline-flex;gap:3px">
+                    <button class="btn-sm" style="padding:0 5px;font-size:10px" onclick="adjustCharAffinity(${c.id}, -5)" title="亲密度 -5">-5</button>
+                    <button class="btn-sm" style="padding:0 5px;font-size:10px;background:#FFE4E6;color:#BE123C;border-color:#FDA4AF" onclick="adjustCharAffinity(${c.id}, 5)" title="亲密度 +5">+5</button>
+                  </span>
+                </div>
+                <div style="height:6px;border-radius:999px;background:#FFE4E6;overflow:hidden">
+                  <div style="height:100%;width:${Math.max(0, Math.min(100, c.affinity))}%;background:linear-gradient(90deg,#FB7185,#E11D48);border-radius:999px"></div>
+                </div>
+              </div>` : '';
+            const enableAffBtn = (!hasAff && c.role !== '主角')
+              ? `<button class="btn-sm" style="padding:1px 6px;color:#BE123C;border-color:#FDA4AF" onclick="enableCharAffinity(${c.id})" title="开启与主角亲密度追踪">💘+亲密</button>`
+              : '';
             return `
             <div class="mini-card" style="opacity:${c.tier === 'archived' ? '0.68' : '1'}">
               <div class="mini-card-head">
                 <span>${esc(c.name)} ${tierTag[c.tier] || ''} <span class="badge b-outline">${esc(stDisplay)}</span></span>
-                <div style="display:flex;gap:4px">
+                <div style="display:flex;gap:4px;flex-wrap:wrap">
+                  ${enableAffBtn}
+                  <button class="btn-sm" style="padding:1px 6px" onclick="openCharModal(${c.id})">编辑</button>
                   <button class="btn-sm" style="padding:1px 6px" onclick="toggleCharTier(${c.id}, '${nextTier}')" title="切换归档/激活状态">${c.tier === 'archived' ? '解冻' : '归档'}</button>
                   <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delChar(${c.id})">删</button>
                 </div>
               </div>
+              ${affHtml}
               ${(c.aliases || []).length ? `<div style="font-size:11px;color:var(--muted)"><strong>外号：</strong>${esc(c.aliases.join(' / '))}${c.last_seen_chapter ? ` · 最近出场第${c.last_seen_chapter}章` : ''}</div>` : (c.last_seen_chapter ? `<div style="font-size:11px;color:var(--muted)">最近出场：第${c.last_seen_chapter}章</div>` : '')}
               ${c.realm_or_level ? `<div><strong>境界/身份：</strong>${esc(c.realm_or_level)}</div>` : ''}
               ${c.location ? `<div><strong>位置：</strong>${esc(c.location)}</div>` : ''}
@@ -2384,6 +2415,16 @@
             </div>`;
           }).join('')
         : '<div style="font-size:12px;color:var(--muted)">暂无人物卡</div>';
+    }
+    async function enableCharAffinity(charId) {
+      await api(`/api/characters/${charId}`, { method: 'PATCH', body: JSON.stringify({ affinity: 20 }) });
+      await selectBook(state.book.id);
+      showToast('💘 已开启该角色亲密度追踪（初始 20 · 针锋试探）');
+    }
+    async function adjustCharAffinity(charId, delta) {
+      const res = await api(`/api/characters/${charId}`, { method: 'PATCH', body: JSON.stringify({ affinity_delta: delta }) });
+      await selectBook(state.book.id);
+      if (res.item) showToast(`💘 ${res.item.name} 亲密度 → ${res.item.affinity}/100（${res.item.affinity_stage}）`);
     }
     async function toggleCharTier(charId, newTier) {
       await api(`/api/characters/${charId}`, { method: 'PATCH', body: JSON.stringify({ tier: newTier }) });
@@ -2442,25 +2483,42 @@
       showToast(`✅ 回填完成：提升 ${res.promoted} 个核心角色，回填 ${res.backfilled} 个出场章号`);
       await selectBook(state.book.id);
     }
-    function openCharModal() {
-      ['chName','chRealm','chLoc','chPers','chItems','chRel'].forEach(id => document.getElementById(id).value = '');
+    function openCharModal(charId = null) {
+      const c = charId ? state.characters.find(x => x.id === charId) : null;
+      document.getElementById('chEditId').value = c ? String(c.id) : '';
+      document.getElementById('chName').value = c ? (c.name || '') : '';
+      document.getElementById('chRole').value = c && ['主角','女主','重要配角','反派','配角'].includes(c.role) ? c.role : '女主';
+      document.getElementById('chRealm').value = c ? (c.realm_or_level || '') : '';
+      document.getElementById('chLoc').value = c ? (c.location || '') : '';
+      document.getElementById('chPers').value = c ? (c.personality || '') : '';
+      document.getElementById('chItems').value = c ? (c.items_or_abilities || '') : '';
+      document.getElementById('chRel').value = c ? (c.relationships || '') : '';
+      document.getElementById('chAffinity').value = (c && typeof c.affinity === 'number' && c.affinity >= 0) ? String(c.affinity) : '';
+      document.getElementById('chAffinityStage').value = (c && c.affinity_stage) ? c.affinity_stage : '';
       openModal('charModal');
     }
     async function saveCharacter() {
       const name = document.getElementById('chName').value.trim();
       if (!name) { showToast('姓名不能为空'); return; }
-      await api(`/api/books/${state.book.id}/characters`, {
-        method: 'POST',
-        body: JSON.stringify({
-          name,
-          role: document.getElementById('chRole').value,
-          realm_or_level: document.getElementById('chRealm').value.trim(),
-          location: document.getElementById('chLoc').value.trim(),
-          personality: document.getElementById('chPers').value.trim(),
-          items_or_abilities: document.getElementById('chItems').value.trim(),
-          relationships: document.getElementById('chRel').value.trim(),
-        }),
-      });
+      const editId = document.getElementById('chEditId').value;
+      const affRaw = document.getElementById('chAffinity').value.trim();
+      const affVal = affRaw === '' ? -1 : Math.max(0, Math.min(100, parseInt(affRaw, 10) || 0));
+      const payload = {
+        name,
+        role: document.getElementById('chRole').value,
+        realm_or_level: document.getElementById('chRealm').value.trim(),
+        location: document.getElementById('chLoc').value.trim(),
+        personality: document.getElementById('chPers').value.trim(),
+        items_or_abilities: document.getElementById('chItems').value.trim(),
+        relationships: document.getElementById('chRel').value.trim(),
+        affinity: affVal,
+        affinity_stage: document.getElementById('chAffinityStage').value.trim(),
+      };
+      if (editId) {
+        await api(`/api/characters/${editId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      } else {
+        await api(`/api/books/${state.book.id}/characters`, { method: 'POST', body: JSON.stringify(payload) });
+      }
       closeModal('charModal');
       await selectBook(state.book.id);
       showToast('人物卡已保存');

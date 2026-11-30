@@ -76,6 +76,8 @@ def init_db(db_path: Optional[str] = None) -> None:
                 items_or_abilities TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT '活跃',
                 notes TEXT NOT NULL DEFAULT '',
+                affinity INTEGER NOT NULL DEFAULT -1,
+                affinity_stage TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
@@ -330,6 +332,10 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE characters ADD COLUMN milestones TEXT NOT NULL DEFAULT '[]'")
         if added_char_last_seen:
             conn.execute("ALTER TABLE characters ADD COLUMN last_seen_chapter INTEGER NOT NULL DEFAULT 0")
+        if "affinity" not in char_cols:
+            conn.execute("ALTER TABLE characters ADD COLUMN affinity INTEGER NOT NULL DEFAULT -1")
+        if "affinity_stage" not in char_cols:
+            conn.execute("ALTER TABLE characters ADD COLUMN affinity_stage TEXT NOT NULL DEFAULT ''")
 
         if added_char_tier or added_char_last_seen:
             _backfill_characters_in_conn(conn, promote_core=added_char_tier, scan_chapters=added_char_last_seen)
@@ -751,6 +757,20 @@ def normalize_char_tier(tier: Optional[str], role: str = "") -> str:
     return "core" if _is_core_role(role) else "supporting"
 
 
+def default_affinity_stage(score: int) -> str:
+    if score < 0:
+        return ""
+    if score <= 20:
+        return "针锋试探"
+    if score <= 45:
+        return "嘴硬破防"
+    if score <= 65:
+        return "暧昧升温"
+    if score <= 85:
+        return "暗中吃醋·修罗场"
+    return "双向拿捏·死心塌地"
+
+
 def _character_row(row: sqlite3.Row) -> Dict[str, Any]:
     d = dict(row)
     d["tier"] = str(d.get("tier") or ("core" if _is_core_role(d.get("role", "")) else "supporting"))
@@ -765,6 +785,11 @@ def _character_row(row: sqlite3.Row) -> Dict[str, Any]:
     if not isinstance(d["milestones"], list):
         d["milestones"] = []
     d["last_seen_chapter"] = int(d.get("last_seen_chapter") or 0)
+    raw_aff = d.get("affinity")
+    aff = -1 if raw_aff is None else int(raw_aff)
+    d["affinity"] = -1 if aff < 0 else min(100, aff)
+    raw_stage = str(d.get("affinity_stage") or "").strip()
+    d["affinity_stage"] = raw_stage or (default_affinity_stage(d["affinity"]) if d["affinity"] >= 0 else "")
     return d
 
 
@@ -997,6 +1022,28 @@ def upsert_character_with_diff(
             final_last_seen = max(ex["last_seen_chapter"], in_last_seen, chapter_no)
 
             norm_status_in = normalize_char_status(data.get("status")) if str(data.get("status") or "").strip() else ""
+            old_aff = int(ex.get("affinity", -1))
+            final_aff = old_aff
+            if data.get("affinity") is not None:
+                v_aff = int(data["affinity"])
+                final_aff = -1 if v_aff < 0 else min(100, v_aff)
+            elif data.get("affinity_delta") is not None:
+                delta_aff = max(-20, min(20, int(data["affinity_delta"])))
+                if delta_aff != 0:
+                    base_aff = old_aff if old_aff >= 0 else 15
+                    final_aff = max(0, min(100, base_aff + delta_aff))
+            if final_aff != old_aff:
+                stats_diffs.append({"key": "亲密度", "old": old_aff if old_aff >= 0 else None, "new": final_aff if final_aff >= 0 else None, "action": "updated"})
+            in_stage = str(data.get("affinity_stage") or "").strip()[:30]
+            if final_aff < 0:
+                final_stage = ""
+            elif in_stage:
+                final_stage = in_stage
+            elif final_aff != old_aff:
+                final_stage = default_affinity_stage(final_aff)
+            else:
+                final_stage = str(ex.get("affinity_stage") or "") or default_affinity_stage(final_aff)
+
             conn.execute(
                 """
                 UPDATE characters
@@ -1014,6 +1061,8 @@ def upsert_character_with_diff(
                     stats_json = ?,
                     milestones = ?,
                     last_seen_chapter = ?,
+                    affinity = ?,
+                    affinity_stage = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -1032,6 +1081,8 @@ def upsert_character_with_diff(
                     json.dumps(merged_stats, ensure_ascii=False),
                     json.dumps(new_milestones, ensure_ascii=False),
                     final_last_seen,
+                    final_aff,
+                    final_stage,
                     ts,
                     existing_row["id"],
                 ),
@@ -1055,14 +1106,25 @@ def upsert_character_with_diff(
             chapter_no=chapter_no,
         )
         last_seen_val = max(int(data.get("last_seen_chapter") or 0), chapter_no)
+        if data.get("affinity") is not None:
+            v_aff = int(data["affinity"])
+            aff_init = -1 if v_aff < 0 else min(100, v_aff)
+        elif data.get("affinity_delta") is not None and int(data["affinity_delta"]) != 0:
+            aff_init = max(0, min(100, 15 + max(-20, min(20, int(data["affinity_delta"])))))
+        elif any(k in role_val for k in ("女主", "后宫", "红颜", "道侣", "青梅")):
+            aff_init = 20
+        else:
+            aff_init = -1
+        stage_init = str(data.get("affinity_stage") or "").strip()[:30] or (default_affinity_stage(aff_init) if aff_init >= 0 else "")
 
         cur = conn.execute(
             """
             INSERT INTO characters (
                 book_id, name, role, personality, appearance, realm_or_level,
                 location, relationships, items_or_abilities, status, notes,
-                tier, aliases, stats_json, milestones, last_seen_chapter, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                tier, aliases, stats_json, milestones, last_seen_chapter,
+                affinity, affinity_stage, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 book_id,
@@ -1081,6 +1143,8 @@ def upsert_character_with_diff(
                 json.dumps(stats_init, ensure_ascii=False),
                 json.dumps(milestones_init, ensure_ascii=False),
                 last_seen_val,
+                aff_init,
+                stage_init,
                 ts,
                 ts,
             ),
@@ -1134,6 +1198,28 @@ def update_character(char_id: int, patch: Dict[str, Any], db_path: Optional[str]
     if patch.get("last_seen_chapter") is not None:
         sets.append("last_seen_chapter = ?")
         vals.append(max(0, int(patch["last_seen_chapter"])))
+    new_aff_val = None
+    if patch.get("affinity") is not None:
+        v_aff = int(patch["affinity"])
+        new_aff_val = -1 if v_aff < 0 else min(100, v_aff)
+        sets.append("affinity = ?")
+        vals.append(new_aff_val)
+    elif patch.get("affinity_delta") is not None:
+        delta_aff = max(-30, min(30, int(patch["affinity_delta"])))
+        base_aff = int(existing.get("affinity", -1))
+        if base_aff < 0:
+            base_aff = 15
+        new_aff_val = max(0, min(100, base_aff + delta_aff))
+        sets.append("affinity = ?")
+        vals.append(new_aff_val)
+    if patch.get("affinity_stage") is not None:
+        st_in = str(patch["affinity_stage"]).strip()[:30]
+        eff_aff = new_aff_val if new_aff_val is not None else int(existing.get("affinity", -1))
+        sets.append("affinity_stage = ?")
+        vals.append(st_in or (default_affinity_stage(eff_aff) if eff_aff >= 0 else ""))
+    elif new_aff_val is not None:
+        sets.append("affinity_stage = ?")
+        vals.append(default_affinity_stage(new_aff_val) if new_aff_val >= 0 else "")
 
     if not sets:
         return existing
@@ -2231,6 +2317,7 @@ def revert_memory_change_log(book_id: int, log_id: int, db_path: Optional[str] =
                 SET role = ?, personality = ?, appearance = ?, realm_or_level = ?,
                     location = ?, relationships = ?, items_or_abilities = ?, status = ?, notes = ?,
                     tier = ?, aliases = ?, stats_json = ?, milestones = ?, last_seen_chapter = ?,
+                    affinity = ?, affinity_stage = ?,
                     updated_at = ?
                 WHERE id = ? AND book_id = ?
                 """,
@@ -2249,6 +2336,8 @@ def revert_memory_change_log(book_id: int, log_id: int, db_path: Optional[str] =
                     json.dumps(prev_char.get("stats_json") or {}, ensure_ascii=False),
                     json.dumps(prev_char.get("milestones") or [], ensure_ascii=False),
                     int(prev_char.get("last_seen_chapter") or 0),
+                    int(prev_char.get("affinity", -1)),
+                    str(prev_char.get("affinity_stage") or ""),
                     ts,
                     int(cid),
                     int(book_id),
