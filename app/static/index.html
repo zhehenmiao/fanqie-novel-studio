@@ -1117,6 +1117,10 @@
           <div class="form-group" style="margin-bottom:6px"><label>meme-kb 地址</label><input type="text" id="cfgMemeUrl" placeholder="https://meme.cgzhm.top" /></div>
           <div class="form-group" style="margin-bottom:6px"><label>meme-kb API Key <span id="cfgMemeHint"></span></label><input type="password" id="cfgMemeKey" placeholder="留空保持不变" /></div>
         </div>
+        <label style="display:flex;align-items:center;gap:8px;margin:6px 0 8px;padding:7px 9px;border-radius:8px;background:#fff;border:1px solid #FFD2C6;cursor:pointer;font-size:12px">
+          <input type="checkbox" id="cfgMemeCuratedOnly" style="width:auto" />
+          <span><strong>👑 仅用我在 meme-kb 亲手「📌 置顶」的精选神梗</strong>（开启后彻底隔离冷门小众梗，只抽你亲挑的白名单）</span>
+        </label>
         <button type="button" class="btn-sm" onclick="testMemeKb()">🔌 测试 meme-kb 热梗连通</button>
       </div>
 
@@ -1633,25 +1637,103 @@
 
     function renderUsedMemes(ch) {
       const box = document.getElementById('edMemesUsedBar');
+      const planned = (ch && ch.planned_meme_terms) || [];
       const terms = (ch && ch.used_meme_terms) || [];
       box.style.display = 'flex';
-      box.style.flexWrap = 'wrap';
-      box.style.alignItems = 'center';
-      box.style.gap = '4px';
-      const chipsHtml = terms.length
+      box.style.flexDirection = 'column';
+      box.style.gap = '6px';
+
+      const plannedHtml = planned.length
+        ? planned.map((t, idx) => `
+            <span class="meme-chip" style="background:#EEF2FF;color:#3730A3;border-color:#C7D2FE">
+              <span class="meme-chip-text" onclick="editPlannedMeme(${idx})" title="点击修改指定梗">${esc(t)}</span>
+              <button type="button" class="meme-chip-del" style="color:#3730A3" onclick="removePlannedMeme(${idx})" title="取消指定">×</button>
+            </span>`).join('')
+        : '<span style="font-size:11px;color:var(--muted);margin-right:4px">未指定（写稿时按题材自动精选，宁缺毋滥）</span>';
+
+      const usedHtml = terms.length
         ? terms.map((t, idx) => `
             <span class="meme-chip">
               <span class="meme-chip-text" onclick="editUsedMeme(${idx})" title="点击修改该热梗词">${esc(t)}</span>
               <button type="button" class="meme-chip-del" onclick="removeUsedMeme(${idx})" title="从本章移除">×</button>
             </span>`).join('')
         : '<span style="font-size:11px;color:var(--muted);margin-right:4px">暂无</span>';
+
       box.innerHTML =
-        `<span style="font-size:11px;font-weight:700;color:var(--muted);margin-right:2px">🔥 本章融入热梗（点词可改 / ×删除）：</span>` +
-        chipsHtml +
-        `<span class="meme-inline-add">
-          <input type="text" id="newUsedMemeInput" placeholder="输入梗词回车添加..." onkeydown="if(event.key==='Enter'){event.preventDefault();addUsedMemeFromInput();}" />
-          <button type="button" class="btn-sm" style="padding:2px 8px;font-size:11px" onclick="addUsedMemeFromInput()">＋ 添加</button>
-        </span>`;
+        `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px">
+          <span style="font-size:11px;font-weight:700;color:#3730A3;margin-right:2px">🎯 本章写前指定梗（挑 0~2 个，指定后只用这几个）：</span>
+          ${plannedHtml}
+          <span class="meme-inline-add">
+            <input type="text" id="newPlannedMemeInput" placeholder="输入梗词回车指定..." onkeydown="if(event.key==='Enter'){event.preventDefault();addPlannedMemeFromInput();}" />
+            <button type="button" class="btn-sm" style="padding:2px 8px;font-size:11px" onclick="addPlannedMemeFromInput()">🎯 指定</button>
+          </span>
+        </div>` +
+        `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px">
+          <span style="font-size:11px;font-weight:700;color:var(--muted);margin-right:2px">🔥 本章实际融入（点词可改 / ×删除）：</span>
+          ${usedHtml}
+          <span class="meme-inline-add">
+            <input type="text" id="newUsedMemeInput" placeholder="补充已用梗..." onkeydown="if(event.key==='Enter'){event.preventDefault();addUsedMemeFromInput();}" />
+            <button type="button" class="btn-sm" style="padding:2px 8px;font-size:11px" onclick="addUsedMemeFromInput()">＋ 记录</button>
+          </span>
+        </div>`;
+    }
+
+    async function persistPlannedMemes(nextTerms, toastMsg) {
+      if (!state.activeChapterId) return;
+      const cleaned = [];
+      const seen = new Set();
+      for (const raw of (nextTerms || [])) {
+        const s = String(raw || '').trim();
+        if (s && !seen.has(s)) { seen.add(s); cleaned.push(s); }
+      }
+      const res = await api(`/api/chapters/${state.activeChapterId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ planned_meme_terms: cleaned.slice(0, 5) }),
+      });
+      if (res.item) {
+        const idx = state.chapters.findIndex(x => x.id === res.item.id);
+        if (idx !== -1) state.chapters[idx] = res.item;
+        renderUsedMemes(res.item);
+        if (toastMsg) showToast(toastMsg);
+      }
+    }
+
+    async function removePlannedMeme(idx) {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      if (!ch) return;
+      const terms = [...(ch.planned_meme_terms || [])];
+      const removed = terms.splice(idx, 1)[0];
+      try { await persistPlannedMemes(terms, `已取消指定「${removed}」`); } catch (e) { showToast(e.message); }
+    }
+
+    async function editPlannedMeme(idx) {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      if (!ch) return;
+      const terms = [...(ch.planned_meme_terms || [])];
+      const oldVal = terms[idx] || '';
+      const nextVal = prompt('修改本章指定热梗（留空取消指定）：', oldVal);
+      if (nextVal === null) return;
+      const trimmed = nextVal.trim();
+      if (!trimmed) terms.splice(idx, 1);
+      else terms[idx] = trimmed;
+      try { await persistPlannedMemes(terms, trimmed ? `已改指定为「${trimmed}」` : `已取消指定「${oldVal}」`); } catch (e) { showToast(e.message); }
+    }
+
+    async function addPlannedMemeFromInput() {
+      const inp = document.getElementById('newPlannedMemeInput');
+      if (!inp) return;
+      const raw = inp.value.trim();
+      if (!raw) return;
+      const parts = raw.split(/[，,、/]+/).map(s => s.trim()).filter(Boolean);
+      if (!parts.length) return;
+      await addPlannedMemeTerms(parts);
+    }
+
+    async function addPlannedMemeTerms(newTerms) {
+      const ch = state.chapters.find(x => x.id === state.activeChapterId);
+      if (!ch) return;
+      const terms = [...(ch.planned_meme_terms || []), ...newTerms];
+      try { await persistPlannedMemes(terms, `🎯 已指定本章写前用梗：${newTerms.join('、')}`); } catch (e) { showToast(e.message); }
     }
 
     async function persistUsedMemes(nextTerms, toastMsg) {
@@ -2250,22 +2332,23 @@
       const chNo = ch ? ch.chapter_no : 0;
       try {
         const res = await api(`/api/books/${state.book.id}/memes/preview?scenes=${encodeURIComponent(scenes)}&q=${encodeURIComponent(q)}&chapter_no=${chNo}`);
+        const modeTag = res.curated_only ? '👑 置顶精选白名单' : '⭐ 经典底库';
         document.getElementById('memeBridgeStatus').textContent =
           res.source === 'meme-kb'
-            ? `🟢 已连 meme-kb（已自动避开近 ${state.book.meme_cooldown_chapters} 章用过的 ${res.cooled_count} 个梗）`
+            ? `🟢 已连 meme-kb（${modeTag} · 避开近 ${state.book.meme_cooldown_chapters} 章用过的 ${res.cooled_count} 个梗）`
             : `🟡 本地兜底梗库（可在 ⚙️ 设置配置 meme-kb 连接）`;
         document.getElementById('memePreviewList').innerHTML = (res.items || []).map(m => `
           <div class="mini-card" style="cursor:pointer" onclick="navigator.clipboard.writeText('${esc(m.term)}').then(()=>showToast('已复制梗词：${esc(m.term)}'))" title="点击复制梗词">
             <div class="mini-card-head">
               <span>🔥 ${esc(m.term)}</span>
               <span style="display:inline-flex;align-items:center;gap:4px">
-                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:10px" onclick="event.stopPropagation();addUsedMemeTerms(['${esc(m.term)}'])" title="记入本章融入热梗">＋记入本章</button>
-                <span class="badge ${m.source_type === 'trending' ? 'b-draft' : 'b-outline'}">${m.source_type === 'trending' ? '热榜' : '经典'}</span>
+                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:10px;background:#EEF2FF;color:#3730A3;border-color:#C7D2FE" onclick="event.stopPropagation();addPlannedMemeTerms(['${esc(m.term)}'])" title="指定给本章写前使用（指定后AI只用这几个）">🎯 指定本章</button>
+                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:10px" onclick="event.stopPropagation();addUsedMemeTerms(['${esc(m.term)}'])" title="记录为本章已融入热梗">＋已用</button>
               </span>
             </div>
             <div style="color:var(--muted)">${esc(m.meaning)}</div>
             ${m.example_dialogue ? `<div style="margin-top:4px;color:var(--tomato-dark);font-size:11px">例：${esc(m.example_dialogue)}</div>` : ''}
-          </div>`).join('') || '<div style="font-size:12px;color:var(--muted)">暂无匹配热梗</div>';
+          </div>`).join('') || '<div style="font-size:12px;color:var(--muted)">暂无匹配热梗（如已开启置顶精选白名单，请先去 meme-kb 置顶常用神梗）</div>';
       } catch (e) {
         document.getElementById('memeBridgeStatus').textContent = '热梗加载失败';
       }
@@ -2809,6 +2892,8 @@
         document.getElementById('cfgMemeUrl').value = s.meme_kb_url || 'https://meme.cgzhm.top';
         document.getElementById('cfgMemeKey').value = '';
         document.getElementById('cfgMemeHint').textContent = s.meme_kb_api_key_masked ? `(${s.meme_kb_api_key_masked})` : '';
+        const curatedCb = document.getElementById('cfgMemeCuratedOnly');
+        if (curatedCb) curatedCb.checked = !!s.meme_curated_only;
         document.getElementById('cfgAuthor').value = s.author_name || '阿喵冲浪日记';
         document.getElementById('cfgDomain').value = s.public_domain || 'novel.cgzhm.top';
         document.getElementById('cfgWriterKey').value = '';
@@ -2884,6 +2969,7 @@
         llm_outline_model: document.getElementById('cfgOutlineModel').value.trim(),
         llm_write_model: document.getElementById('cfgWriteModel').value.trim(),
         meme_kb_url: document.getElementById('cfgMemeUrl').value.trim(),
+        meme_curated_only: !!(document.getElementById('cfgMemeCuratedOnly') && document.getElementById('cfgMemeCuratedOnly').checked),
         author_name: document.getElementById('cfgAuthor').value.trim(),
         public_domain: document.getElementById('cfgDomain').value.trim(),
         agent_permissions: agentPerms,

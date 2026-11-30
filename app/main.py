@@ -366,6 +366,7 @@ class SettingsUpdateReq(BaseModel):
     llm_write_model: Optional[str] = None
     meme_kb_url: Optional[str] = None
     meme_kb_api_key: Optional[str] = None
+    meme_curated_only: Optional[bool] = None
     writer_api_key: Optional[str] = None
     publisher_api_key: Optional[str] = None
     api_key: Optional[str] = None
@@ -574,6 +575,7 @@ class ChapterUpdateReq(BaseModel):
     summary: Optional[str] = None
     status: Optional[str] = None
     published_url: Optional[str] = None
+    planned_meme_terms: Optional[List[str]] = None
     used_meme_terms: Optional[List[str]] = None
     emotion_score: Optional[int] = Field(default=None, ge=-5, le=5)
     emotion_note: Optional[str] = None
@@ -818,6 +820,7 @@ def read_settings():
         "llm_write_model": llm_cfg["write_model"],
         "meme_kb_url": mkb_cfg["url"],
         "meme_kb_api_key_masked": _mask_secret(mkb_cfg["api_key"]),
+        "meme_curated_only": bool(mkb_cfg.get("curated_only", False)),
         "writer_api_key_configured": bool(keys["writer"]),
         "writer_api_key_masked": _mask_secret(keys["writer"]),
         "publisher_api_key_configured": bool(keys["publisher"]),
@@ -861,6 +864,8 @@ def update_settings(req: SettingsUpdateReq):
             if field in ("llm_base_url", "meme_kb_url", "image_base_url"):
                 v = v.rstrip("/")
             updates[field] = v
+    if req.meme_curated_only is not None:
+        updates["meme_curated_only"] = "1" if req.meme_curated_only else "0"
     if req.agent_permissions is not None:
         current = get_effective_agent_permissions()
         for k, v in req.agent_permissions.items():
@@ -1286,6 +1291,7 @@ def preview_memes_for_book(
         cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
         current_chapter_no=chapter_no,
         meme_intensity=str(book.get("meme_intensity") or "medium"),
+        book_context_hint=f"{' '.join(book.get('tags') or [])} {book.get('premise') or ''}",
     )
 
 
@@ -1315,15 +1321,16 @@ def edit_chapter(chapter_id: int, req: ChapterUpdateReq):
     if not ch:
         raise HTTPException(status_code=404, detail="未找到该章节")
     patch = req.model_dump(exclude_unset=True)
-    if "used_meme_terms" in patch:
-        seen_m: set = set()
-        cleaned_m: List[str] = []
-        for raw_t in (patch.get("used_meme_terms") or []):
-            ts = str(raw_t or "").strip()[:60]
-            if ts and ts not in seen_m:
-                seen_m.add(ts)
-                cleaned_m.append(ts)
-        patch["used_meme_terms"] = cleaned_m[:12]
+    for m_field, m_cap in (("planned_meme_terms", 5), ("used_meme_terms", 12)):
+        if m_field in patch:
+            seen_m: set = set()
+            cleaned_m: List[str] = []
+            for raw_t in (patch.get(m_field) or []):
+                ts = str(raw_t or "").strip()[:60]
+                if ts and ts not in seen_m:
+                    seen_m.add(ts)
+                    cleaned_m.append(ts)
+            patch[m_field] = cleaned_m[:m_cap]
     if patch.get("status") == "published":
         patch["published_at"] = now_iso()
     if "content" in patch and ch.get("content") and abs(len(str(patch["content"])) - len(str(ch["content"]))) >= 30:
@@ -1398,6 +1405,8 @@ def write_chapter_job(chapter_id: int, req: ChapterWriteReq, bg: BackgroundTasks
             cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
             current_chapter_no=int(ch["chapter_no"]),
             meme_intensity=str(book.get("meme_intensity") or "medium"),
+            planned_meme_terms=ch.get("planned_meme_terms") or [],
+            book_context_hint=f"{' '.join(book.get('tags') or [])} {book.get('premise') or ''}",
         )
         gen = write_chapter_with_memory(
             book=book,
@@ -1574,6 +1583,8 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
         current_chapter_no=int(ch["chapter_no"]),
         meme_intensity=str(book.get("meme_intensity") or "medium"),
+        planned_meme_terms=ch.get("planned_meme_terms") or [],
+        book_context_hint=f"{' '.join(book.get('tags') or [])} {book.get('premise') or ''}",
     )
     prompts = build_chapter_writing_prompts(
         book=book,

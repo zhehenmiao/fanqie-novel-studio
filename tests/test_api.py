@@ -1831,6 +1831,91 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     pack = client.get(f"/api/agent/writing-pack/{ch_id}", headers=admin_h).json()
     assert "抽象无厘头" in pack["system_prompt"]
     assert "喜剧三拍刀法" in pack["system_prompt"]
+    # Anti-cringe prompt wording: optional inspiration, explicitly allowing 0 memes
+    assert "严禁为了玩梗而玩梗" in pack["user_prompt"]
+    assert "宁可 0 个也不用" in pack["user_prompt"]
+
+    # 5. Author pre-selected planned_meme_terms overrides auto pool & injects ONLY picked memes
+    p_plan = client.patch(
+        f"/api/chapters/{ch_id}",
+        headers=admin_h,
+        json={"planned_meme_terms": ["草台班子", "硬控三秒"]},
+    )
+    assert p_plan.status_code == 200
+    assert p_plan.json()["item"]["planned_meme_terms"] == ["草台班子", "硬控三秒"]
+    pack_planned = client.get(f"/api/agent/writing-pack/{ch_id}", headers=admin_h).json()
+    assert pack_planned["meme_source"] == "manual_planned"
+    assert [m["term"] for m in pack_planned["memes"]] == ["草台班子", "硬控三秒"]
+    assert "作者为本章亲挑的指定热梗" in pack_planned["user_prompt"]
+
+    # 6. Curated pinned_only whitelist mode + strict period-genre anachronism guard
+    captured_curated = []
+
+    class _CuratedResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "total": 3,
+                "items": [
+                    {
+                        "term": "草台班子",
+                        "meaning": "表面看着高大上其实全靠硬撑",
+                        "source_type": "classic",
+                        "is_pinned": True,
+                        "novel_usable": True,
+                        "genre_tags": ["全题材通用"],
+                        "scene_tags": ["吐槽无语"],
+                    },
+                    {
+                        "term": "哦对了",
+                        "meaning": "英雄联盟主播张顺飞直播回怼口头禅",
+                        "source_type": "classic",
+                        "is_pinned": True,
+                        "novel_usable": True,
+                        "genre_tags": ["全题材通用"],
+                        "scene_tags": ["阴阳怪气"],
+                    },
+                    {
+                        "term": "冷门未置顶梗",
+                        "meaning": "冷门未置顶词",
+                        "source_type": "classic",
+                        "is_pinned": False,
+                        "novel_usable": True,
+                        "genre_tags": ["全题材通用"],
+                        "scene_tags": ["吐槽无语"],
+                    },
+                ],
+            }
+
+    class _CuratedClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None, headers=None):
+            captured_curated.append(dict(params or {}))
+            return _CuratedResp()
+
+    monkeypatch.setattr(httpx, "Client", _CuratedClient)
+    res_cur = meme_bridge.fetch_memes_for_chapter(
+        book_id=101,
+        genre="古风宫斗",
+        scene_tags=["吐槽无语"],
+        current_chapter_no=1,
+        curated_only=True,
+    )
+    assert captured_curated and all(p.get("pinned_only") == "true" for p in captured_curated)
+    cur_terms = [m["term"] for m in res_cur["items"]]
+    assert "草台班子" in cur_terms
+    assert "冷门未置顶梗" not in cur_terms  # unpinned dropped in curated_only mode
+    assert "哦对了" not in cur_terms  # anachronistic streamer/LOL meme dropped in 古风宫斗!
+
 
 
 

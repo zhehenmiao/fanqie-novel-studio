@@ -22,6 +22,7 @@ from app.config import (
     CROSS_CHAPTER_TICS,
     FANQIE_SENSITIVE_PATTERNS,
     MEME_INTENSITY_MAP,
+    PROMPT_MEME_MAX_BY_INTENSITY,
     RECALL_ALIAS_STOPWORDS,
     settings,
 )
@@ -1153,15 +1154,31 @@ def build_chapter_writing_prompts(
     )
 
     meme_block = ""
-    if intensity_id != "off" and memes:
+    planned_terms = [str(t or "").strip() for t in (chapter.get("planned_meme_terms") or []) if str(t or "").strip()]
+    if planned_terms and memes:
         m_lines = []
-        for idx, m in enumerate(memes[:14], 1):
+        for idx, m in enumerate(memes[:5], 1):
+            desc = f"：{m.get('meaning', '')}" if m.get("meaning") else ""
             ex = f"｜例句：{m['example_dialogue']}" if m.get("example_dialogue") else ""
-            m_lines.append(f"{idx}. 「{m['term']}」：{m.get('meaning', '')}{ex}")
+            m_lines.append(f"- 「{m['term']}」{desc}{ex}")
         meme_block = (
-            f"\n\n【可融入热梗素材库（来自 meme-kb，{MEME_INTENSITY_MAP[intensity_id]['name']}）】\n"
-            f"融梗要求：{intensity_guide}\n"
-            "注意：绝不生硬堆砌！只挑最贴合本章语境的梗自然化入主角内心 OS、系统提示、弹幕或沙雕配角对话，用完后在 JSON 的 used_meme_terms 中如实列出。\n"
+            "\n\n【🎯 作者为本章亲挑的指定热梗（仅参考以下几条，绝不额外乱塞陌生梗！）】\n"
+            "- 融梗铁律：将作者指定的梗**化于无形**地藏进对话或主角内心 OS，严禁加引号硬念或生硬转折；若某条实在贴不进当前桥段可省略不用。\n"
+            "- 题材防出戏红线：古风/历史/年代/修仙/规则悬疑中的本土土著角色严禁说现代软件/主播/大厂黑话（仅限穿越主角内心 OS、系统提示或天幕弹幕使用）。\n"
+            + "\n".join(m_lines)
+        )
+    elif intensity_id != "off" and memes:
+        prompt_cap = PROMPT_MEME_MAX_BY_INTENSITY.get(intensity_id, 5)
+        m_lines = []
+        for m in memes[:prompt_cap]:
+            ex = f"｜例句：{m['example_dialogue']}" if m.get("example_dialogue") else ""
+            m_lines.append(f"- 「{m['term']}」：{m.get('meaning', '')}{ex}")
+        meme_block = (
+            f"\n\n【可选热梗灵感参考（{MEME_INTENSITY_MAP[intensity_id]['name']} · 严禁为了玩梗而玩梗！）】\n"
+            f"- 融梗上限：{intensity_guide}\n"
+            "- 铁律① 绝非打卡任务：下方仅为灵感备选，若本章氛围严肃或没有丝滑切入点，**宁可 0 个也不用**（JSON 的 used_meme_terms 填 [] 完全正常！）。\n"
+            "- 铁律② 化梗于无形：严禁把梗词加引号硬念、严禁强行打断剧情凑梗、严禁解释梗的含义，必须像角色脱口而出的自然吐槽。\n"
+            "- 铁律③ 题材防出戏红线：古风/历史/年代/修仙/规则悬疑中的本土土著角色，严禁说出违背时代与世界观的现代网络/软件/直播词（仅限穿越主角内心 OS、系统提示或天幕弹幕在合适处使用）。\n"
             + "\n".join(m_lines)
         )
 
@@ -1193,7 +1210,7 @@ def build_chapter_writing_prompts(
 {{
   "title": "润色后更有点击欲的本章标题（不含第X章前缀，15字以内）",
   "content": "完整章节纯文本正文（段落之间用 \\n\\n 分隔）",
-  "used_meme_terms": ["本章实际自然融入正文的热梗词1", "热梗词2"]
+  "used_meme_terms": ["仅填本章真正自然用到的梗词；若本章不适合玩梗直接填 []，严禁硬塞"]
 }}"""
 
     user_prompt = (

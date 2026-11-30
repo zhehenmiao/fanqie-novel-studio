@@ -158,31 +158,32 @@ def normalize_scene_tags(raw_tags: object, max_tags: int = 3) -> List[str]:
         out.append("震惊反转")
     return out[:max_tags]
 
-# Controllable meme intensity levels (prevents breaking immersion in serious scenes!)
+# Controllable meme intensity levels (anti-cringe: upper-bound inspiration, NEVER a forced checklist!)
 MEME_INTENSITY_LEVELS: List[Dict[str, str]] = [
     {
         "id": "light",
-        "name": "🟢 轻度点缀",
-        "guide": "每章仅在主角内心吐槽或轻松互动处自然融入 1~2 个热梗，绝对不破坏故事沉浸感，古风/正剧不生硬出戏。",
+        "name": "🟢 轻度点缀（0~1个）",
+        "guide": "宁缺毋滥！每章最多在极度顺口处自然融入 0~1 个国民级热梗；若本章剧情偏严肃或没有丝滑切入点，直接 0 个不用，绝不破坏沉浸感。",
     },
     {
         "id": "medium",
-        "name": "🟡 中度沙雕（推荐）",
-        "guide": "每章自然融入 2~4 个最契合场景的热梗，可通过主角内心 OS、系统提示、直播弹幕或沙雕配角对话自然抖包袱。",
+        "name": "🟡 适度自然（0~2个·推荐）",
+        "guide": "宁缺毋滥！每章最多自然融入 0~2 个最契合语境的国民级表达；必须水到渠成地藏进主角内心吐槽或生活化对话，不贴合宁可 0 个也不用。",
     },
     {
         "id": "heavy",
-        "name": "🔥 重度抽象玩梗",
-        "guide": "沙雕玩梗流风格！每章巧妙融入 4~6 个热梗与神反转吐槽，用反差感和发疯文学拉满喜剧爽感，但仍保持剧情推进流畅。",
+        "name": "🔥 密集沙雕（1~3个）",
+        "guide": "沙雕脑洞流上限！每章精选 1~3 个最炸裂的反差梗抖包袱（绝不超过 3 个），重在一本正经胡说八道与语境反差，严禁硬念梗词堆砌。",
     },
     {
         "id": "off",
         "name": "⚪ 关闭融梗",
-        "guide": "本章不引入网络热梗，纯粹走正剧/悬疑沉浸式网文笔法。",
+        "guide": "本章完全不引入网络热梗，纯粹走正剧/悬疑/写实沉浸式网文笔法。",
     },
 ]
 
 MEME_INTENSITY_MAP = {x["id"]: x for x in MEME_INTENSITY_LEVELS}
+PROMPT_MEME_MAX_BY_INTENSITY = {"off": 0, "light": 4, "medium": 5, "heavy": 6}
 
 # Global house style rules automatically layered onto EVERY book (editable in UI -> Skill Library)
 DEFAULT_GLOBAL_WRITING_RULES: str = """【全站番茄爆款通用底规（对所有书稿即时生效）】

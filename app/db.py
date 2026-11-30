@@ -108,6 +108,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 content TEXT NOT NULL DEFAULT '',
                 summary TEXT NOT NULL DEFAULT '',
                 word_count INTEGER NOT NULL DEFAULT 0,
+                planned_meme_terms TEXT NOT NULL DEFAULT '[]',
                 used_meme_terms TEXT NOT NULL DEFAULT '[]',
                 state_diff TEXT NOT NULL DEFAULT '{}',
                 quality_report TEXT NOT NULL DEFAULT '{}',
@@ -293,6 +294,8 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE chapters ADD COLUMN ai_audit_json TEXT NOT NULL DEFAULT '{}'")
         if "memory_synced_hash" not in ch_cols:
             conn.execute("ALTER TABLE chapters ADD COLUMN memory_synced_hash TEXT NOT NULL DEFAULT ''")
+        if "planned_meme_terms" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN planned_meme_terms TEXT NOT NULL DEFAULT '[]'")
 
         bk_cols = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
         if "priority" not in bk_cols:
@@ -1543,6 +1546,7 @@ def delete_volume(vol_id: int, db_path: Optional[str] = None) -> bool:
 def _chapter_row(row: sqlite3.Row) -> Dict[str, Any]:
     d = dict(row)
     d["scene_tags"] = _json_loads(d.get("scene_tags"), [])
+    d["planned_meme_terms"] = _json_loads(d.get("planned_meme_terms"), [])
     d["used_meme_terms"] = _json_loads(d.get("used_meme_terms"), [])
     d["state_diff"] = _json_loads(d.get("state_diff"), {})
     d["quality_report"] = _json_loads(d.get("quality_report"), {})
@@ -1674,7 +1678,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
 def update_chapter(chapter_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     allowed = {
         "volume_no", "volume_title", "chapter_no", "title", "scene_tags",
-        "outline", "hook_plan", "content", "summary", "used_meme_terms",
+        "outline", "hook_plan", "content", "summary", "planned_meme_terms", "used_meme_terms",
         "state_diff", "quality_report", "deep_review", "ai_audit_json",
         "status", "published_at", "published_url",
         "emotion_score", "emotion_note",
@@ -1686,7 +1690,7 @@ def update_chapter(chapter_id: int, patch: Dict[str, Any], db_path: Optional[str
             continue
         if k == "scene_tags":
             v = json.dumps(normalize_scene_tags(v, max_tags=3), ensure_ascii=False)
-        elif k in ("used_meme_terms", "state_diff", "quality_report", "deep_review", "ai_audit_json"):
+        elif k in ("planned_meme_terms", "used_meme_terms", "state_diff", "quality_report", "deep_review", "ai_audit_json"):
             v = json.dumps(v, ensure_ascii=False)
         elif k == "emotion_score":
             v = max(-5, min(5, int(v)))
