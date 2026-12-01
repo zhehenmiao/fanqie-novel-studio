@@ -37,7 +37,7 @@ from app.db import (
     upsert_character_with_diff,
     upsert_memory_summary,
 )
-from app.writer import _strip_json_fences, get_runtime_llm_config
+from app.writer import _strip_json_fences, get_runtime_context_config, get_runtime_llm_config
 
 _book_locks_guard = threading.Lock()
 _book_locks: Dict[int, threading.Lock] = {}
@@ -206,6 +206,10 @@ def run_post_submit_maintenance(
         audit_result: Dict[str, Any] = {}
 
         # Part A: Single-call Memory Maintenance + Semantic Audit
+        ctx_cfg = get_runtime_context_config(db_path=db_path)
+        read_chars_cap = ctx_cfg["deepseek_chapter_read_chars"]
+        out_tokens_cap = ctx_cfg["deepseek_max_output_tokens"]
+        max_char_briefs = min(60, max(35, int(ctx_cfg["memory_context_max_chars"] / 250)))
         if (want_memory or want_audit) and (force or ch.get("memory_synced_hash") != content_hash):
             chars = list_characters(book_id, db_path=db_path)
             tl_unrevealed = [e for e in list_timeline_events(book_id, db_path=db_path) if not e.get("revealed")][-10:]
@@ -224,7 +228,7 @@ def run_post_submit_maintenance(
                     "stats_json": c["stats_json"],
                     "milestones": c["milestones"][-2:],
                 }
-                for c in chars[:35]
+                for c in chars[:max_char_briefs]
             ]
             tl_briefs = [
                 {"chapter_no": e["chapter_no"], "reader_known": e["reader_known"][:60], "author_truth": e["author_truth"][:100]}
@@ -262,10 +266,10 @@ def run_post_submit_maintenance(
                 f"【写稿Agent已显式更新过的角色（请勿推翻，仅补充遗漏）】{json.dumps(already_list, ensure_ascii=False)}\n"
                 f"【既有角色档案】\n{json.dumps(char_briefs, ensure_ascii=False)}\n"
                 f"【未揭晓双时间线真相（严禁正文提前剧透）】\n{json.dumps(tl_briefs, ensure_ascii=False)}\n"
-                f"【本章正文】\n{content[:6000]}"
+                f"【本章正文】\n{content[:read_chars_cap]}"
             )
             try:
-                res = _call_deepseek_json(sys_p, user_p, timeout_sec=30.0, max_tokens=1400, db_path=db_path)
+                res = _call_deepseek_json(sys_p, user_p, timeout_sec=35.0, max_tokens=out_tokens_cap, db_path=db_path)
             except Exception as exc:
                 add_task_log("deepseek_memory_daemon", "error", f"第{ch_no}章记忆管家调用失败（已静默降级）：{exc}")
                 return {"ok": False, "error": str(exc)}
@@ -505,7 +509,8 @@ def generate_retention_diagnosis(book_id: int, db_path: Optional[str] = None) ->
         f"【历史包装 A/B 记录】\n{json.dumps(packaging, ensure_ascii=False)}\n"
         f"【黄金三章前段抽样】\n{g3_text or '（暂无正文）'}"
     )
-    res = _call_deepseek_json(sys_p, user_p, timeout_sec=30.0, max_tokens=1500, db_path=db_path)
+    out_cap = max(1500, get_runtime_context_config(db_path=db_path)["deepseek_max_output_tokens"])
+    res = _call_deepseek_json(sys_p, user_p, timeout_sec=35.0, max_tokens=out_cap, db_path=db_path)
     return {
         "ok": True,
         "book_id": book_id,

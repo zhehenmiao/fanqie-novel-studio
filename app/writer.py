@@ -55,6 +55,25 @@ def get_runtime_llm_config(db_path: Optional[str] = None) -> Dict[str, str]:
     }
 
 
+def get_runtime_context_config(db_path: Optional[str] = None) -> Dict[str, int]:
+    """Return runtime DeepSeek/LLM context & memory funnel limits with safe bounds."""
+    saved = get_all_app_settings(db_path=db_path)
+
+    def _clamp_int(key: str, default_val: int, lo: int, hi: int) -> int:
+        raw = saved.get(key)
+        try:
+            val = int(str(raw).strip()) if (raw is not None and str(raw).strip() != "") else int(default_val)
+        except Exception:
+            val = int(default_val)
+        return max(lo, min(hi, val))
+
+    return {
+        "memory_context_max_chars": _clamp_int("memory_context_max_chars", settings.MEMORY_CONTEXT_MAX_CHARS, 4000, 32000),
+        "deepseek_chapter_read_chars": _clamp_int("deepseek_chapter_read_chars", settings.DEEPSEEK_CHAPTER_READ_CHARS, 3000, 20000),
+        "deepseek_max_output_tokens": _clamp_int("deepseek_max_output_tokens", settings.DEEPSEEK_MAX_OUTPUT_TOKENS, 800, 8192),
+    }
+
+
 def _get_client(role: str = "write", db_path: Optional[str] = None) -> tuple[OpenAI, str]:
     cfg = get_runtime_llm_config(db_path=db_path)
     if not cfg["api_key"]:
@@ -549,15 +568,25 @@ def build_memory_context_v3(
     memory_summaries: Optional[List[Dict[str, Any]]] = None,
     target_chapter: Optional[Dict[str, Any]] = None,
     implicit_recall_fn: Optional[Callable[[str, List[Dict[str, Any]], List[Dict[str, Any]]], Dict[str, List[int]]]] = None,
-    max_total_chars: int = 7500,
+    max_total_chars: Optional[int] = None,
+    db_path: Optional[str] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    """V3 4-Layer Constant-Size Funnel Memory (L0~L3, hard-capped <= 7,500 chars) + 15-ch soft auto-fold + deterministic & implicit recall."""
+    """V3 4-Layer Constant-Size Funnel Memory (L0~L3, configurable cap default 12,000 chars) + 15-ch soft auto-fold + deterministic & implicit recall."""
+    if max_total_chars is None:
+        max_total_chars = get_runtime_context_config(db_path=db_path)["memory_context_max_chars"]
+    else:
+        max_total_chars = max(1500, min(32000, int(max_total_chars)))
+    budget_scale = max(1.0, max_total_chars / 7500.0)
+    prev_tail_cap = min(2000, int(680 * budget_scale))
+    bible_cap = min(3200, int(1200 * budget_scale))
+    anchor_cap = min(1200, int(550 * budget_scale))
+
     prev_chapters = [
         c for c in sorted(chapters, key=lambda x: int(x.get("chapter_no") or 0))
         if int(c.get("chapter_no") or 0) < target_chapter_no and (c.get("summary") or c.get("content"))
     ]
     last_ch = prev_chapters[-1] if prev_chapters else None
-    prev_tail = str(last_ch.get("content") or "")[-680:].strip() if (last_ch and last_ch.get("content")) else ""
+    prev_tail = str(last_ch.get("content") or "")[-prev_tail_cap:].strip() if (last_ch and last_ch.get("content")) else ""
     outline_text = str((target_chapter or {}).get("outline") or "")
     hook_text = str((target_chapter or {}).get("hook_plan") or "")
     probe_text = f"{outline_text}\n{hook_text}\n{prev_tail}"
@@ -568,10 +597,10 @@ def build_memory_context_v3(
     ]
     bible_text = str(book.get("story_bible") or "").strip()
     if bible_text:
-        l0_parts.append(f"【L0·核心设定圣经（绝对不可违背的铁律）】\n{bible_text[:1200]}")
+        l0_parts.append(f"【L0·核心设定圣经（绝对不可违背的铁律）】\n{bible_text[:bible_cap]}")
     anchor_text = str(book.get("style_anchor") or "").strip()
     if anchor_text:
-        l0_parts.append(f"【L0·本书原生文风锚点（严守主角口癖/节奏/对话密度）】\n{anchor_text[:550]}")
+        l0_parts.append(f"【L0·本书原生文风锚点（严守主角口癖/节奏/对话密度）】\n{anchor_text[:anchor_cap]}")
 
     # Protagonist & core structured hard state ledger
     ledger_lines: List[str] = []
@@ -625,18 +654,22 @@ def build_memory_context_v3(
         if not any(vs <= int(a["start_chapter"]) and ve >= int(a["end_chapter"]) for vs, ve in vol_covered_ranges)
     ]
 
+    vol_sum_cap = min(480, int(320 * budget_scale))
+    arc_sum_cap = min(360, int(240 * budget_scale))
     l2_lines: List[str] = []
     for vs in vol_sums[-4:]:
-        l2_lines.append(f"- [第{vs.get('volume_no', 1)}卷终遗产｜第{vs['start_chapter']}~{vs['end_chapter']}章] {str(vs.get('summary') or '')[:320]}")
+        l2_lines.append(f"- [第{vs.get('volume_no', 1)}卷终遗产｜第{vs['start_chapter']}~{vs['end_chapter']}章] {str(vs.get('summary') or '')[:vol_sum_cap]}")
     for ac in filtered_arcs[-5:]:
-        l2_lines.append(f"- [Arc单元｜第{ac['start_chapter']}~{ac['end_chapter']}章] {str(ac.get('summary') or '')[:240]}")
+        l2_lines.append(f"- [Arc单元｜第{ac['start_chapter']}~{ac['end_chapter']}章] {str(ac.get('summary') or '')[:arc_sum_cap]}")
     l2_block = ("【L2·金字塔压缩历史（前卷遗产与阶段单元）】\n" + "\n".join(l2_lines)) if l2_lines else ""
 
-    # Recent chapter summaries: 5 detailed when pyramid exists or >15 chapters, up to 8 for brand-new books
-    recent_window = 5 if (l2_lines or len(prev_chapters) > 15) else 8
+    # Recent chapter summaries scale cleanly with context budget
+    base_recent = 10 if max_total_chars >= 16000 else (8 if max_total_chars >= 10000 else 5)
+    recent_window = base_recent if (l2_lines or len(prev_chapters) > 15) else max(base_recent, 8)
+    recent_sum_cap = min(220, int(130 * budget_scale))
     recent_sums = prev_chapters[-recent_window:]
     l1_recent_lines = [
-        f"- 第{c['chapter_no']}章《{c['title']}》：{str(c.get('summary') or c.get('outline', ''))[:130]}"
+        f"- 第{c['chapter_no']}章《{c['title']}》：{str(c.get('summary') or c.get('outline', ''))[:recent_sum_cap]}"
         for c in recent_sums
     ]
     l1_recent_block = ("【L1·最近章节剧情衔接】\n" + "\n".join(l1_recent_lines)) if l1_recent_lines else ""
@@ -836,16 +869,16 @@ def build_memory_context_v3(
     trimmed_sections: List[str] = []
     full_text = _assemble()
     if len(full_text) > max_total_chars:
-        # Progressive safe trimming (never touches L1_tail or protagonist_stats!)
+        # Progressive safe trimming scaled by budget (never touches L1_tail or protagonist_stats!)
         trim_plan = [
-            ("L2", 900),
-            ("L3_factions", 550),
-            ("L3_folded", 320),
-            ("L1_recent", 650),
-            ("L3_fs", 650),
-            ("L3_tl", 650),
-            ("L3_chars", 1600),
-            ("L2", 450),
+            ("L2", int(900 * budget_scale)),
+            ("L3_factions", int(550 * budget_scale)),
+            ("L3_folded", int(320 * budget_scale)),
+            ("L1_recent", int(650 * budget_scale)),
+            ("L3_fs", int(650 * budget_scale)),
+            ("L3_tl", int(650 * budget_scale)),
+            ("L3_chars", int(1600 * budget_scale)),
+            ("L2", int(450 * budget_scale)),
             ("L3_factions", 0),
         ]
         for key, cap in trim_plan:
@@ -859,9 +892,11 @@ def build_memory_context_v3(
                 full_text = _assemble()
 
         # Final safeguard if L0 bible itself was extraordinarily long
-        if len(full_text) > max_total_chars and len(blocks["L0"]) > 1400:
+        l0_guard_hi = int(1400 * budget_scale)
+        l0_guard_lo = int(900 * budget_scale)
+        if len(full_text) > max_total_chars and len(blocks["L0"]) > l0_guard_hi:
             excess = len(full_text) - max_total_chars + 20
-            new_l0_len = max(900, len(blocks["L0"]) - excess)
+            new_l0_len = max(l0_guard_lo, len(blocks["L0"]) - excess)
             blocks["L0"] = blocks["L0"][:new_l0_len].rstrip() + "…"
             trimmed_sections.append("L0_bible")
             full_text = _assemble()
@@ -907,6 +942,7 @@ def build_memory_context(
     target_volume_no: int = 0,
     memory_summaries: Optional[List[Dict[str, Any]]] = None,
     target_chapter: Optional[Dict[str, Any]] = None,
+    db_path: Optional[str] = None,
 ) -> str:
     """Backward-compatible wrapper returning compact V3 4-layer memory string."""
     text, _ = build_memory_context_v3(
@@ -921,6 +957,7 @@ def build_memory_context(
         target_volume_no=target_volume_no,
         memory_summaries=memory_summaries,
         target_chapter=target_chapter,
+        db_path=db_path,
     )
     return text
 
@@ -1140,11 +1177,13 @@ def build_chapter_writing_prompts(
     extra_instruction: str = "",
     memory_summaries: Optional[List[Dict[str, Any]]] = None,
     implicit_recall_fn: Optional[Callable[[str, List[Dict[str, Any]], List[Dict[str, Any]]], Dict[str, List[int]]]] = None,
+    db_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build reusable system & user prompts used by BOTH built-in DeepSeek and external Server Writing Agents."""
     target_words = int(book.get("target_words_per_chapter") or 2300)
     intensity_id = str(book.get("meme_intensity") or "medium")
     intensity_guide = MEME_INTENSITY_MAP.get(intensity_id, MEME_INTENSITY_MAP["medium"])["guide"]
+    ctx_cfg = get_runtime_context_config(db_path=db_path)
     memory_ctx, memory_stats = build_memory_context_v3(
         book=book,
         chapters=chapters,
@@ -1158,6 +1197,8 @@ def build_chapter_writing_prompts(
         memory_summaries=memory_summaries,
         target_chapter=chapter,
         implicit_recall_fn=implicit_recall_fn,
+        max_total_chars=ctx_cfg["memory_context_max_chars"],
+        db_path=db_path,
     )
 
     meme_block = ""
@@ -1261,6 +1302,7 @@ def write_chapter_with_memory(
         factions=factions,
         volumes=volumes,
         extra_instruction=extra_instruction,
+        db_path=db_path,
     )
     client, model = _get_client("write", db_path=db_path)
     resp = client.chat.completions.create(
@@ -1316,11 +1358,12 @@ def extract_chapter_state_diff(
   "resolved_foreshadows": ["本章已经揭晓/回收的旧伏笔标题（需匹配未回收清单）"]
 }"""
 
+    read_cap = get_runtime_context_config(db_path=db_path)["deepseek_chapter_read_chars"]
     user_prompt = (
         f"书名：《{book.get('title', '')}》｜第 {chapter['chapter_no']} 章《{chapter.get('title', '')}》\n"
         f"已知人物清单：{json.dumps(known_chars, ensure_ascii=False)}\n"
         f"当前未回收伏笔清单：{json.dumps(open_fs, ensure_ascii=False)}\n\n"
-        f"【本章正文】\n{content[:5000]}"
+        f"【本章正文】\n{content[:read_cap]}"
     )
 
     client, model = _get_client("outline", db_path=db_path)
@@ -1486,6 +1529,7 @@ def deep_review_chapter(
         factions=factions,
         volumes=volumes,
         target_volume_no=int(chapter.get("volume_no") or 1),
+        db_path=db_path,
     )
     sys_prompt = """你是由 3 位资深番茄小说主编组成的联合审稿守卫团：
 1. 【防吃书一致性守卫】：检查是否违背设定圣经、人物姓名/境界/地点/道具是否前后冲突、是否提前剧透了未揭晓的幕后真相。
@@ -1502,12 +1546,13 @@ def deep_review_chapter(
   "rewrite_instruction": "给一键精修用的 1 句精准修改指令"
 }"""
 
+    read_cap = get_runtime_context_config(db_path=db_path)["deepseek_chapter_read_chars"]
     client, model = _get_client("outline", db_path=db_path)
     resp = client.chat.completions.create(
         model=model,
         messages=[
             {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": f"{memory_ctx}\n\n【待审稿章节：第 {chapter['chapter_no']} 章《{chapter.get('title','')}》】\n{content[:5500]}"},
+            {"role": "user", "content": f"{memory_ctx}\n\n【待审稿章节：第 {chapter['chapter_no']} 章《{chapter.get('title','')}》】\n{content[:read_cap]}"},
         ],
         temperature=0.3,
     )

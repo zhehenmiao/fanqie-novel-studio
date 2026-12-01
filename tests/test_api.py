@@ -1185,9 +1185,29 @@ def test_v3_legacy_migration_backfill_and_100_chapter_funnel_memory(client: Test
     mctx = pack["memory_context"]
     mstats = pack["memory_stats"]
 
-    # Hard cap <= 7,500 chars even with 100 chapters & 34 characters!
-    assert len(mctx) <= 7500
-    assert mstats["total_chars"] == len(mctx) <= 7500
+    # Default DeepSeek-optimal cap <= 12,000 chars even with 100 chapters & 34 characters!
+    assert mstats["max_chars"] == 12000
+    assert len(mctx) <= 12000
+    assert mstats["total_chars"] == len(mctx) <= 12000
+
+    # Configurable DeepSeek context settings via /api/settings immediately apply & clamp safely
+    s_up = client.put(
+        "/api/settings",
+        headers=admin_h,
+        json={
+            "memory_context_max_chars": 7500,
+            "deepseek_chapter_read_chars": 8500,
+            "deepseek_max_output_tokens": 3000,
+        },
+    ).json()["settings"]
+    assert s_up["memory_context_max_chars"] == 7500
+    assert s_up["deepseek_chapter_read_chars"] == 8500
+    assert s_up["deepseek_max_output_tokens"] == 3000
+    pack_compact = client.get(f"/api/agent/writing-pack/{ch101['id']}", headers=writer_h).json()
+    assert pack_compact["memory_stats"]["max_chars"] == 7500
+    assert len(pack_compact["memory_context"]) <= 7500
+    # Restore default 12000 for subsequent checks
+    client.put("/api/settings", headers=admin_h, json={"memory_context_max_chars": 12000})
     # L0 style anchor & protagonist ledger always preserved
     assert "文风锚点" in mctx and "2550000" in mctx and "青铜怀表" in mctx
     # Valid alias "血手老怪" unfroze archived 赵无极 WITH his milestone!

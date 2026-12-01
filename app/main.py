@@ -111,6 +111,7 @@ from app.writer import (
     extract_chapter_state_diff,
     generate_book_blueprint,
     generate_next_outlines,
+    get_runtime_context_config,
     get_runtime_llm_config,
     normalize_fanqie_mobile_paragraphs,
     revise_chapter_content,
@@ -364,6 +365,9 @@ class SettingsUpdateReq(BaseModel):
     llm_base_url: Optional[str] = None
     llm_outline_model: Optional[str] = None
     llm_write_model: Optional[str] = None
+    memory_context_max_chars: Optional[int] = None
+    deepseek_chapter_read_chars: Optional[int] = None
+    deepseek_max_output_tokens: Optional[int] = None
     meme_kb_url: Optional[str] = None
     meme_kb_api_key: Optional[str] = None
     meme_curated_only: Optional[bool] = None
@@ -818,6 +822,7 @@ def meta():
 def read_settings():
     saved = get_all_app_settings()
     llm_cfg = get_runtime_llm_config()
+    ctx_cfg = get_runtime_context_config()
     mkb_cfg = get_runtime_meme_kb_config()
     keys = _get_runtime_keys()
     return {
@@ -826,6 +831,9 @@ def read_settings():
         "llm_base_url": llm_cfg["base_url"],
         "llm_outline_model": llm_cfg["outline_model"],
         "llm_write_model": llm_cfg["write_model"],
+        "memory_context_max_chars": ctx_cfg["memory_context_max_chars"],
+        "deepseek_chapter_read_chars": ctx_cfg["deepseek_chapter_read_chars"],
+        "deepseek_max_output_tokens": ctx_cfg["deepseek_max_output_tokens"],
         "meme_kb_url": mkb_cfg["url"],
         "meme_kb_api_key_masked": _mask_secret(mkb_cfg["api_key"]),
         "meme_curated_only": bool(mkb_cfg.get("curated_only", False)),
@@ -872,6 +880,12 @@ def update_settings(req: SettingsUpdateReq):
             if field in ("llm_base_url", "meme_kb_url", "image_base_url"):
                 v = v.rstrip("/")
             updates[field] = v
+    if req.memory_context_max_chars is not None:
+        updates["memory_context_max_chars"] = str(max(4000, min(32000, int(req.memory_context_max_chars))))
+    if req.deepseek_chapter_read_chars is not None:
+        updates["deepseek_chapter_read_chars"] = str(max(3000, min(20000, int(req.deepseek_chapter_read_chars))))
+    if req.deepseek_max_output_tokens is not None:
+        updates["deepseek_max_output_tokens"] = str(max(800, min(8192, int(req.deepseek_max_output_tokens))))
     if req.meme_curated_only is not None:
         updates["meme_curated_only"] = "1" if req.meme_curated_only else "0"
     if req.agent_permissions is not None:

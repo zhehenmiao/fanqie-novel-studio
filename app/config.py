@@ -45,6 +45,11 @@ class Settings:
     LLM_OUTLINE_MODEL: str = os.getenv("LLM_OUTLINE_MODEL", "deepseek-chat")
     LLM_WRITE_MODEL: str = os.getenv("LLM_WRITE_MODEL", "deepseek-chat")
 
+    # DeepSeek-V3 (64K~128K) optimal context defaults (overridable in Settings UI)
+    MEMORY_CONTEXT_MAX_CHARS: int = int(os.getenv("MEMORY_CONTEXT_MAX_CHARS", "12000"))
+    DEEPSEEK_CHAPTER_READ_CHARS: int = int(os.getenv("DEEPSEEK_CHAPTER_READ_CHARS", "10000"))
+    DEEPSEEK_MAX_OUTPUT_TOKENS: int = int(os.getenv("DEEPSEEK_MAX_OUTPUT_TOKENS", "2400"))
+
     MEME_KB_URL: str = os.getenv("MEME_KB_URL", "https://meme.cgzhm.top").rstrip("/")
     MEME_KB_API_KEY: str = os.getenv("MEME_KB_API_KEY", "")
 

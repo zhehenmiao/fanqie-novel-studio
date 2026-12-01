@@ -1130,6 +1130,34 @@
         <div class="form-group"><label>正文写作模型</label><input type="text" id="cfgWriteModel" placeholder="deepseek-chat" /></div>
       </div>
 
+      <div style="background:#F0F9FF;border:1px solid #BAE6FD;border-radius:12px;padding:12px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+          <span style="font-size:12px;font-weight:800;color:#0369A1">📐 DeepSeek 上下文与记忆预算配置</span>
+          <span style="display:inline-flex;gap:5px;flex-wrap:wrap">
+            <button type="button" class="btn-sm" style="padding:2px 7px;font-size:11px" onclick="applyContextPreset(7500, 6000, 1500)">省流紧凑</button>
+            <button type="button" class="btn-sm" style="padding:2px 7px;font-size:11px;background:#E0F2FE;color:#0369A1;border-color:#7DD3FC;font-weight:700" onclick="applyContextPreset(12000, 10000, 2400)">⭐ DeepSeek 推荐</button>
+            <button type="button" class="btn-sm" style="padding:2px 7px;font-size:11px" onclick="applyContextPreset(20000, 16000, 4096)">🚀 超长精细</button>
+          </span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
+          <div class="form-group" style="margin-bottom:4px">
+            <label style="font-size:11px">写前记忆上限（字）</label>
+            <input type="number" id="cfgMemoryMaxChars" min="4000" max="32000" step="500" placeholder="12000" />
+          </div>
+          <div class="form-group" style="margin-bottom:4px">
+            <label style="font-size:11px">记忆管家读章上限（字）</label>
+            <input type="number" id="cfgDeepseekReadChars" min="3000" max="20000" step="500" placeholder="10000" />
+          </div>
+          <div class="form-group" style="margin-bottom:4px">
+            <label style="font-size:11px">记忆管家输出上限（Tokens）</label>
+            <input type="number" id="cfgDeepseekMaxOut" min="800" max="8192" step="100" placeholder="2400" />
+          </div>
+        </div>
+        <div style="font-size:11px;color:#0C4A6E;line-height:1.45">
+          DeepSeek-V3 支持 64K~128K 上下文；推荐 <strong>12,000 字记忆漏斗 + 10,000 字完整读章 + 2,400 Tokens 输出</strong>，既防止长篇吃书与截断 JSON，又避免塞得过满导致“中间失忆”或延迟升高。
+        </div>
+      </div>
+
       <div style="background:var(--tomato-soft);border:1px solid #FFD2C6;border-radius:12px;padding:12px;margin-bottom:12px">
         <div style="font-size:12px;font-weight:800;color:var(--tomato-dark);margin-bottom:8px">🔥 联动现有 meme-kb 热梗中台</div>
         <div class="form-row">
@@ -2967,6 +2995,9 @@
         document.getElementById('cfgBaseUrl').value = s.llm_base_url || 'https://api.deepseek.com';
         document.getElementById('cfgOutlineModel').value = s.llm_outline_model || 'deepseek-chat';
         document.getElementById('cfgWriteModel').value = s.llm_write_model || 'deepseek-chat';
+        if (document.getElementById('cfgMemoryMaxChars')) document.getElementById('cfgMemoryMaxChars').value = String(s.memory_context_max_chars || 12000);
+        if (document.getElementById('cfgDeepseekReadChars')) document.getElementById('cfgDeepseekReadChars').value = String(s.deepseek_chapter_read_chars || 10000);
+        if (document.getElementById('cfgDeepseekMaxOut')) document.getElementById('cfgDeepseekMaxOut').value = String(s.deepseek_max_output_tokens || 2400);
         document.getElementById('cfgMemeUrl').value = s.meme_kb_url || 'https://meme.cgzhm.top';
         document.getElementById('cfgMemeKey').value = '';
         document.getElementById('cfgMemeHint').textContent = s.meme_kb_api_key_masked ? `(${s.meme_kb_api_key_masked})` : '';
@@ -3046,6 +3077,9 @@
         llm_base_url: document.getElementById('cfgBaseUrl').value.trim(),
         llm_outline_model: document.getElementById('cfgOutlineModel').value.trim(),
         llm_write_model: document.getElementById('cfgWriteModel').value.trim(),
+        memory_context_max_chars: parseInt((document.getElementById('cfgMemoryMaxChars') && document.getElementById('cfgMemoryMaxChars').value) || '12000', 10),
+        deepseek_chapter_read_chars: parseInt((document.getElementById('cfgDeepseekReadChars') && document.getElementById('cfgDeepseekReadChars').value) || '10000', 10),
+        deepseek_max_output_tokens: parseInt((document.getElementById('cfgDeepseekMaxOut') && document.getElementById('cfgDeepseekMaxOut').value) || '2400', 10),
         meme_kb_url: document.getElementById('cfgMemeUrl').value.trim(),
         meme_curated_only: !!(document.getElementById('cfgMemeCuratedOnly') && document.getElementById('cfgMemeCuratedOnly').checked),
         author_name: document.getElementById('cfgAuthor').value.trim(),
@@ -3059,6 +3093,12 @@
       const kp = document.getElementById('cfgPubKey').value.trim(); if (kp) payload.publisher_api_key = kp;
       await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
       if (!silent) { closeModal('settingsModal'); showToast('配置已保存'); }
+    }
+    function applyContextPreset(memChars, readChars, maxOut) {
+      if (document.getElementById('cfgMemoryMaxChars')) document.getElementById('cfgMemoryMaxChars').value = String(memChars);
+      if (document.getElementById('cfgDeepseekReadChars')) document.getElementById('cfgDeepseekReadChars').value = String(readChars);
+      if (document.getElementById('cfgDeepseekMaxOut')) document.getElementById('cfgDeepseekMaxOut').value = String(maxOut);
+      showToast(`已填入预设：记忆 ${memChars} 字 / 读章 ${readChars} 字 / 输出 ${maxOut} tokens（点「保存配置」生效）`);
     }
     async function testLlm() {
       try { await saveSettings(true); const r = await api('/api/settings/test-llm', { method: 'POST' }); showToast(r.message); }
