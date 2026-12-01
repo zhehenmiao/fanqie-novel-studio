@@ -1093,9 +1093,15 @@
       </h2>
 
       <div style="background:var(--indigo-soft);border:1px solid #C8DAFF;border-radius:12px;padding:10px 12px;margin-bottom:12px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-          <span style="font-size:12px;font-weight:800;color:#2952C8">🌐 全站通用文风底规（自动叠加到全部已写与新开书稿，改完立即对所有书生效！）</span>
-          <button class="btn-sm btn-primary" onclick="saveGlobalRules()">保存全站底规</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span style="font-size:12px;font-weight:800;color:#2952C8">🌐 全站通用文风底规（自动叠加到全部已写与新开书稿，改完立即对所有书生效！）</span>
+            <span id="skGlobalRulesStatus" style="font-size:10px;font-weight:700;padding:1px 7px;border-radius:999px"></span>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="btn-sm btn-soft" onclick="resetGlobalRules()" title="清空旧版自定义覆盖，一键恢复为最新官方默认底规（含活人感、拟声词/Markdown门禁、双轨心智铁律等）">🔄 一键恢复最新官方底规</button>
+            <button class="btn-sm btn-primary" onclick="saveGlobalRules()">保存全站底规</button>
+          </div>
         </div>
         <textarea id="skGlobalRules" rows="4" style="width:100%;font-size:12px;line-height:1.55"></textarea>
       </div>
@@ -1633,13 +1639,30 @@
       badge.className = `badge ${q.level === 'green' ? 'b-green' : (q.level === 'red' ? 'b-red' : 'b-yellow')}`;
       badge.textContent = `${q.level === 'green' ? '🟢' : (q.level === 'red' ? '🔴' : '🟡')} 质检 ${q.score}分`;
       banner.style.display = 'block';
+      const extras = [];
+      if (q.onomatopoeia_hits && q.onomatopoeia_hits.length) {
+        const sfxTxt = q.onomatopoeia_hits.slice(0, 4).map(h => `第${h.para_no}段「${h.match}」`).join('、');
+        extras.push(`<div style="margin-top:4px;color:#B45309">🔊 <strong>拟声词/拖长破折号定位</strong>：${esc(sfxTxt)}${q.onomatopoeia_hits.length > 4 ? ` 等${q.onomatopoeia_hits.length}处` : ''}</div>`);
+      }
+      if (q.markdown_hits && q.markdown_hits.length) {
+        const mdTxt = q.markdown_hits.slice(0, 4).map(h => `第${h.para_no}段「${h.match}」`).join('、');
+        extras.push(`<div style="margin-top:4px;color:#B91C1C">📝 <strong>残留 Markdown 符号定位</strong>：${esc(mdTxt)}${q.markdown_hits.length > 4 ? ` 等${q.markdown_hits.length}处` : ''}</div>`);
+      }
+      if (q.title_pattern_warnings && q.title_pattern_warnings.length) {
+        extras.push(`<div style="margin-top:4px;color:#92400E">🏷️ <strong>标题模板提醒（不阻塞）</strong>：${esc(q.title_pattern_warnings.join('；'))}</div>`);
+      }
+      if (q.hook_warnings && q.hook_warnings.length) {
+        extras.push(`<div style="margin-top:4px;color:#92400E">💡 <strong>钩子去重提醒</strong>：${esc(q.hook_warnings.join('；'))}</div>`);
+      }
+      if (q.style_radar && q.style_radar.length) {
+        extras.push(`<div style="margin-top:4px;color:#1D4ED8">✨ <strong>活人感软雷达（零扣分参考）</strong>：${esc(q.style_radar.join('；'))}</div>`);
+      }
       if (q.issues && q.issues.length) {
         banner.className = 'quality-banner qb-warn';
-        banner.innerHTML = `⚠️ <strong>番茄质检门禁提示</strong>：${esc(q.issues.join(' ｜ '))}`;
+        banner.innerHTML = `⚠️ <strong>番茄质检门禁提示</strong>：${esc(q.issues.join(' ｜ '))}` + extras.join('');
       } else {
         banner.className = 'quality-banner qb-ok';
-        const hw = (q.hook_warnings && q.hook_warnings.length) ? `<div style="margin-top:4px;color:#92400E">💡 钩子去重提醒：${esc(q.hook_warnings.join('；'))}</div>` : '';
-        banner.innerHTML = '✅ 番茄手机端排版、字数、去 AI 味黑名单与章尾钩子检查全部通过！' + hw;
+        banner.innerHTML = '✅ 番茄手机端排版、字数、去 AI 味黑名单与章尾钩子检查全部通过！' + extras.join('');
       }
     }
 
@@ -2653,12 +2676,32 @@
     function renderForeshadows() {
       const openCnt = state.foreshadows.filter(f => f.status === 'open').length;
       document.getElementById('fsCount').textContent = openCnt;
+      const upcomingMap = new Map((state.pacing?.upcoming_foreshadows || []).map(x => [x.id, x]));
+      const dormantMap = new Map((state.pacing?.dormant_foreshadows || []).map(x => [x.id, x]));
+      const overdueMap = new Map((state.pacing?.overdue_foreshadows || []).map(x => [x.id, x]));
       document.getElementById('fsList').innerHTML = state.foreshadows.length
-        ? state.foreshadows.map(f => `
+        ? state.foreshadows.map(f => {
+            const badges = [];
+            if (f.status === 'open') {
+              const up = upcomingMap.get(f.id);
+              const dm = dormantMap.get(f.id);
+              const ov = overdueMap.get(f.id);
+              if (up) {
+                const leftTxt = up.chapters_left <= 0 ? '本章回收' : `剩${up.chapters_left}章回收`;
+                badges.push(`<span style="background:#FFF7ED;color:#C2410C;border:1px solid #FDBA74;font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px">⏳ ${leftTxt}</span>`);
+              }
+              if (dm) {
+                badges.push(`<span style="background:#F5F3FF;color:#6D28D9;border:1px solid #C4B5FD;font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px">💤 沉睡${dm.dormant_chapters}章</span>`);
+              }
+              if (ov && !up) {
+                badges.push(`<span style="background:#FEF2F2;color:#B91C1C;border:1px solid #FCA5A5;font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px">🔥 已超期</span>`);
+              }
+            }
+            return `
             <div class="mini-card" style="opacity:${f.status === 'resolved' ? '0.6' : '1'}">
               <div class="mini-card-head">
-                <span>${f.status === 'open' ? '🟡' : '✅'} ${esc(f.title)}</span>
-                <div style="display:flex;gap:4px">
+                <span style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">${f.status === 'open' ? '🟡' : '✅'} <span style="color:var(--muted);font-size:10px">#${f.id}</span> ${esc(f.title)} ${badges.join('')}</span>
+                <div style="display:flex;gap:4px;flex-shrink:0">
                   <button class="btn-sm" style="padding:1px 6px" onclick="toggleFs(${f.id}, '${f.status === 'open' ? 'resolved' : 'open'}')">${f.status === 'open' ? '标已回收' : '重开'}</button>
                   <button class="btn-sm btn-danger" style="padding:1px 6px" onclick="delFs(${f.id})">删</button>
                 </div>
@@ -2668,7 +2711,8 @@
               </div>
               ${f.details ? `<div style="margin-top:3px">${esc(f.details)}</div>` : ''}
               ${f.progress_notes ? `<div style="margin-top:3px;font-size:11px;color:#2952C8;white-space:pre-line">${esc(f.progress_notes)}</div>` : ''}
-            </div>`).join('')
+            </div>`;
+          }).join('')
         : '<div style="font-size:12px;color:var(--muted)">暂无伏笔记录</div>';
     }
     function openFsModal() {
@@ -2994,12 +3038,26 @@
 
     // ---------- Skills, Settings, Agent Guide, Backup ----------
 
+    function _renderGlobalRulesStatus(isCustom) {
+      const el = document.getElementById('skGlobalRulesStatus');
+      if (!el) return;
+      if (isCustom) {
+        el.textContent = '✏️ 已自定义（可一键恢复最新官方底规）';
+        el.style.background = '#FEF3C7';
+        el.style.color = '#92400E';
+      } else {
+        el.textContent = '✨ 最新官方默认';
+        el.style.background = '#DCFCE7';
+        el.style.color = '#166534';
+      }
+    }
     async function openSkillsModal() {
       const res = await api('/api/skills');
       state.skills = res.items || [];
       state.meta.skill_presets = state.skills;
       fillStaticSelects();
       document.getElementById('skGlobalRules').value = res.global_writing_rules || '';
+      _renderGlobalRulesStatus(!!res.is_custom_global_rules);
       document.getElementById('skTotalCnt').textContent = state.skills.length;
       document.getElementById('skSelect').innerHTML = state.skills.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
       renderSelectedSkill();
@@ -3054,11 +3112,19 @@
       await openSkillsModal();
     }
     async function saveGlobalRules() {
-      await api('/api/skills/global-rules', {
+      const res = await api('/api/skills/global-rules', {
         method: 'PUT',
         body: JSON.stringify({ global_writing_rules: document.getElementById('skGlobalRules').value.trim() }),
       });
+      _renderGlobalRulesStatus(!!res.is_custom_global_rules);
       showToast('✅ 全站通用文风底规已保存，对全部书稿下一章即时生效！');
+    }
+    async function resetGlobalRules() {
+      if (!confirm('确定清空旧版自定义底规并一键恢复为最新官方默认底规吗？（后续升级也将自动同步最新官方底规）')) return;
+      const res = await api('/api/skills/reset-global-rules', { method: 'POST' });
+      document.getElementById('skGlobalRules').value = res.global_writing_rules || '';
+      _renderGlobalRulesStatus(false);
+      showToast('✅ 已恢复最新官方默认全站文风底规！');
     }
     async function upgradeOfficialSkills() {
       const res = await api('/api/skills/upgrade-defaults', { method: 'POST' });

@@ -85,6 +85,7 @@ from app.db import (
     query_publish_queue,
     revert_memory_change_log,
     save_chapter_revision,
+    delete_app_setting,
     set_app_settings,
     update_book,
     update_chapter,
@@ -119,6 +120,8 @@ from app.meme_bridge import (
     update_meme_study_note_via_bridge,
 )
 from app.writer import (
+    STYLE_RADAR_GROUP_WORDS,
+    STYLE_RADAR_HYPERBOLE_WORDS,
     analyze_pacing_and_foreshadows,
     apply_state_diff_to_db,
     build_chapter_writing_prompts,
@@ -421,6 +424,13 @@ def _get_global_writing_rules() -> str:
     if "global_writing_rules" in saved:
         return str(saved["global_writing_rules"] or "").strip()
     return DEFAULT_GLOBAL_WRITING_RULES.strip()
+
+
+def _is_custom_global_writing_rules() -> bool:
+    saved = get_all_app_settings()
+    if "global_writing_rules" not in saved:
+        return False
+    return str(saved.get("global_writing_rules") or "").strip() != DEFAULT_GLOBAL_WRITING_RULES.strip()
 
 
 def _compose_skill_rules(
@@ -1009,13 +1019,30 @@ def get_skills(genre: str = Query(default="", description="可选：按书本题
         for it in items:
             it["matched"] = g in (it.get("genres") or []) or any(g in x or x in g for x in (it.get("genres") or []))
         items.sort(key=lambda x: (not x.get("matched", False)))
-    return {"items": items, "global_writing_rules": _get_global_writing_rules()}
+    return {
+        "items": items,
+        "global_writing_rules": _get_global_writing_rules(),
+        "is_custom_global_rules": _is_custom_global_writing_rules(),
+    }
 
 
 @app.put("/api/skills/global-rules", dependencies=[Depends(verify_admin_auth)])
 def save_global_rules(req: GlobalRulesReq):
     set_app_settings({"global_writing_rules": req.global_writing_rules.strip()})
-    return {"ok": True, "global_writing_rules": _get_global_writing_rules()}
+    return {
+        "ok": True,
+        "global_writing_rules": _get_global_writing_rules(),
+        "is_custom_global_rules": _is_custom_global_writing_rules(),
+    }
+
+
+@app.post("/api/skills/reset-global-rules", dependencies=[Depends(verify_admin_auth)])
+def reset_global_rules():
+    """Reset global_writing_rules back to the latest built-in official DEFAULT_GLOBAL_WRITING_RULES."""
+    delete_app_setting("global_writing_rules")
+    rules = _get_global_writing_rules()
+    add_task_log("reset_global_rules", "success", "已一键恢复全站通用文风底规为最新官方默认版本")
+    return {"ok": True, "global_writing_rules": rules, "is_custom_global_rules": False}
 
 
 @app.post("/api/skills/upgrade-defaults", dependencies=[Depends(verify_admin_auth)])
@@ -1807,6 +1834,8 @@ def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
             "sfx_dash": ONOMATOPOEIA_DASH_PATTERN,
             "repeated_bang_sfx": REPEATED_BANG_SFX_PATTERN,
         },
+        "style_radar_hyperbole_words": list(STYLE_RADAR_HYPERBOLE_WORDS),
+        "style_radar_group_words": list(STYLE_RADAR_GROUP_WORDS),
         "recent_chapter_tic_counts": recent_tic_counts,
         "known_character_names": known_character_names,
         "word_bounds": word_bounds,

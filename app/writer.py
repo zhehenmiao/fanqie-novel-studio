@@ -497,6 +497,48 @@ def check_title_pattern_warnings(
     return warnings
 
 
+STYLE_RADAR_HYPERBOLE_WORDS = (
+    "万丈",
+    "千里",
+    "亿万",
+    "轰然",
+    "骤然",
+    "恐怖绝伦",
+    "毁天灭地",
+    "震耳欲聋",
+)
+STYLE_RADAR_GROUP_WORDS = (
+    "齐齐",
+    "异口同声",
+    "同时拔剑",
+    "纷纷点头",
+    "一齐",
+)
+
+
+def detect_style_radar(content: str) -> List[str]:
+    """Advisory-only living-prose soft radar (NEVER deducts score or blocks green/ready)."""
+    text = str(content or "")
+    tips: List[str] = []
+    hyp_hits = [(w, text.count(w)) for w in STYLE_RADAR_HYPERBOLE_WORDS if text.count(w) > 0]
+    hyp_total = sum(c for _, c in hyp_hits)
+    if hyp_total >= 4:
+        hyp_hits.sort(key=lambda kv: (-kv[1], kv[0]))
+        top_str = "、".join(f"「{w}」×{c}" for w, c in hyp_hits[:4])
+        tips.append(
+            f"宏观夸张词偏密（共 {hyp_total} 次：{top_str}），建议改用具体触感/近景声响/道具动作增强画面实感"
+        )
+    grp_hits = [(w, text.count(w)) for w in STYLE_RADAR_GROUP_WORDS if text.count(w) > 0]
+    grp_total = sum(c for _, c in grp_hits)
+    if grp_total >= 2:
+        grp_hits.sort(key=lambda kv: (-kv[1], kv[0]))
+        top_str = "、".join(f"「{w}」×{c}" for w, c in grp_hits[:4])
+        tips.append(
+            f"多人群体打包描写偏多（共 {grp_total} 次：{top_str}），建议给配角/女主拆出各自的微动作或反应，避免沦为背景板"
+        )
+    return tips
+
+
 def evaluate_chapter_quality(
     chapter: Dict[str, Any],
     book: Dict[str, Any],
@@ -703,6 +745,9 @@ def evaluate_chapter_quality(
     cur_title = str(chapter.get("title") or "").strip()
     title_pattern_warnings = check_title_pattern_warnings(prev_titles, [cur_title] if cur_title else [])
 
+    # 12. Advisory-only living-prose soft radar (ZERO score deduction, NEVER blocks green/ready)
+    style_radar = detect_style_radar(content)
+
     score = max(0, score)
     level = "red" if sens else ("green" if score >= 85 and not issues else "yellow")
     return {
@@ -722,6 +767,7 @@ def evaluate_chapter_quality(
         "unverified_memes": unverified_memes[:6],
         "hook_warnings": hook_warnings[:4],
         "title_pattern_warnings": title_pattern_warnings[:4],
+        "style_radar": style_radar[:4],
         "issues": issues,
     }
 

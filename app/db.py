@@ -459,6 +459,11 @@ def set_app_settings(updates: Dict[str, str], db_path: Optional[str] = None) -> 
             )
 
 
+def delete_app_setting(key: str, db_path: Optional[str] = None) -> None:
+    with get_conn(db_path) as conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (str(key),))
+
+
 def add_task_log(
     task_name: str,
     status: str,

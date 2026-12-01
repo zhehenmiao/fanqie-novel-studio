@@ -2493,6 +2493,67 @@ def test_batch3_ecg_foreshadow_ids_volumes_anti_zombie_and_clean_export(client: 
         assert "<!-- META" not in v1_txt and "纯净正文首段。" in v1_txt
 
 
+def test_global_rules_one_click_reset_and_nonblocking_style_radar(client: TestClient):
+    from app.config import DEFAULT_GLOBAL_WRITING_RULES
+    from app.writer import evaluate_chapter_quality
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+
+    # 1. Default state reports is_custom_global_rules=False
+    s0 = client.get("/api/skills", headers=admin_h).json()
+    assert s0["is_custom_global_rules"] is False
+    assert "镜头画面感" in s0["global_writing_rules"]
+    assert "重量级核心人物" in s0["global_writing_rules"]
+
+    # 2. Customizing global rules sets is_custom_global_rules=True
+    put_res = client.put(
+        "/api/skills/global-rules",
+        headers=admin_h,
+        json={"global_writing_rules": "旧版自定义底规：仅测试。"},
+    )
+    assert put_res.status_code == 200
+    assert put_res.json()["is_custom_global_rules"] is True
+    assert put_res.json()["global_writing_rules"] == "旧版自定义底规：仅测试。"
+
+    # 3. One-click reset deletes custom override & restores latest official default
+    rst = client.post("/api/skills/reset-global-rules", headers=admin_h)
+    assert rst.status_code == 200
+    assert rst.json()["is_custom_global_rules"] is False
+    assert rst.json()["global_writing_rules"] == DEFAULT_GLOBAL_WRITING_RULES.strip()
+    s1 = client.get("/api/skills", headers=admin_h).json()
+    assert s1["is_custom_global_rules"] is False
+
+    # 4. Non-blocking living-prose style_radar triggers soft tips with ZERO score deduction
+    lead_chars = ["林", "陈", "苏", "周", "叶", "赵", "门", "风", "雨", "刀", "灯", "茶", "墙", "瓦", "云", "山"]
+    paras = []
+    for i in range(50):
+        lc = lead_chars[i % len(lead_chars)]
+        paras.append(f"{lc}姓掌柜把算盘拨得噼啪响，第{i + 1}笔货款清清楚楚写在账本上，窗外雨点砸在青石阶上溅起水花。")
+    # Inject 4 macro-hyperbole words + 2 group-packaging phrases while keeping prose clean otherwise
+    paras[0] += "剑气万丈冲天，轰然震落瓦片，骤然刮起千里寒风。"
+    paras[1] += "众人齐齐抬头，几名弟子异口同声喊出声来。"
+    paras[-1] += "「你真以为这本假账能瞒得过今夜的查验？」"
+    content = "\n\n".join(paras)
+
+    qr = evaluate_chapter_quality(
+        chapter={"chapter_no": 1, "title": "旧账新算", "content": content},
+        book={"mode": "serial", "target_words_per_chapter": 2300},
+    )
+    assert qr["level"] == "green"
+    assert qr["score"] == 100
+    assert qr["issues"] == []
+    assert len(qr["style_radar"]) == 2
+    assert any("宏观夸张词" in t for t in qr["style_radar"])
+    assert any("多人群体打包" in t for t in qr["style_radar"])
+
+    # 5. lint-rules endpoint exposes the authoritative style radar word lists too
+    lr = client.get("/api/agent/lint-rules", headers=admin_h).json()
+    assert "万丈" in lr["style_radar_hyperbole_words"]
+    assert "齐齐" in lr["style_radar_group_words"]
+
+
+
 
 
 
