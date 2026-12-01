@@ -162,8 +162,10 @@ def analyze_pacing_and_foreshadows(
     chapters: List[Dict[str, Any]],
     foreshadows: List[Dict[str, Any]],
     target_chapter_no: int = 0,
+    min_emotion: int = -2,
 ) -> Dict[str, Any]:
-    """Build full-book emotion/quality/foreshadow timeline and detect flat pacing streaks & smart foreshadow reminders."""
+    """Build full-book emotion/quality/foreshadow timeline with #5 genre-graded ECG alerts & #8 upcoming/dormant foreshadow reminders."""
+    min_emotion = max(-5, min(-1, int(min_emotion or -2)))
     sorted_chs = sorted(chapters, key=lambda c: int(c.get("chapter_no") or 0))
     last_written_no = max(
         (int(c.get("chapter_no") or 0) for c in sorted_chs if str(c.get("content") or "").strip()),
@@ -249,6 +251,38 @@ def analyze_pacing_and_foreshadows(
                 f"【高潮过密防疲劳】近 4 章（{chs_str}）连续高潮（情绪值 ≥ +4）易致爽感脱敏，建议本章或下章穿插 1 章危机压迫（-2）或轻松反差过渡（0~+1）蓄力！"
             )
 
+    # #5 Recent 20-chapter negative emotion ratio & streak statistics
+    last20 = written_prev[-20:]
+    neg_cnt_20 = sum(1 for x in last20 if x["emotion_score"] < 0)
+    neg_ratio_20 = round((neg_cnt_20 * 100.0) / len(last20), 1) if last20 else 0.0
+    no_neg_streak = 0
+    for x in reversed(written_prev):
+        if x["emotion_score"] >= 0:
+            no_neg_streak += 1
+        else:
+            break
+    neg_streak = 0
+    for x in reversed(written_prev):
+        if x["emotion_score"] < 0:
+            neg_streak += 1
+        else:
+            break
+
+    if no_neg_streak >= 8:
+        pacing_alerts.append(
+            f"【节奏偏平提醒】已连续 {no_neg_streak} 章无负分受压章（近20章负分占比 {neg_ratio_20}%，健康参考 15%~25%），建议安排 1 章真实压迫与被动处境的智斗蓄力章！"
+        )
+    if neg_streak >= 4:
+        pacing_alerts.append(
+            f"【压抑过长警告】已连续 {neg_streak} 章均为负分，极易引发虐主/憋屈劝退，本章务必靠智斗强反弹释放爽点！"
+        )
+    if written_prev:
+        lowest_recent = min(x["emotion_score"] for x in written_prev[-3:])
+        if lowest_recent < min_emotion:
+            pacing_alerts.append(
+                f"【低于情绪深谷底线警告】近章出现情绪值 {lowest_recent}（低于本书设定底线 {min_emotion}），注意避免过度发刀劝退，并在 1~2 章内靠智斗反弹至 +3/+4！"
+            )
+
     if ref_for_foreshadow > 15 and len(written_prev) >= 10:
         last10 = written_prev[-10:]
         if min(x["emotion_score"] for x in last10) > 0:
@@ -257,6 +291,8 @@ def analyze_pacing_and_foreshadows(
             )
 
     overdue_foreshadows: List[Dict[str, Any]] = []
+    upcoming_foreshadows: List[Dict[str, Any]] = []
+    dormant_foreshadows: List[Dict[str, Any]] = []
     for f in foreshadows:
         if f.get("status") != "open" or ref_for_foreshadow <= 0:
             continue
@@ -266,6 +302,34 @@ def analyze_pacing_and_foreshadows(
         since_touch = ref_for_foreshadow - last_touch
         prio = str(f.get("priority") or "normal")
         threshold = 10 if prio == "high" else 18
+
+        # #8 Upcoming 5-chapter resolve warm-up countdown
+        if planned > 0 and 0 <= (planned - ref_for_foreshadow) <= 5:
+            upcoming_foreshadows.append(
+                {
+                    "id": f.get("id"),
+                    "title": f.get("title", ""),
+                    "details": f.get("details", ""),
+                    "planted_chapter": planted,
+                    "planned_resolve_chapter": planned,
+                    "chapters_left": planned - ref_for_foreshadow,
+                    "priority": prio,
+                }
+            )
+        # #8 Dormant >= 15 chapters untouched wake-up reminder
+        if since_touch >= 15:
+            dormant_foreshadows.append(
+                {
+                    "id": f.get("id"),
+                    "title": f.get("title", ""),
+                    "details": f.get("details", ""),
+                    "planted_chapter": planted,
+                    "last_touched_chapter": last_touch,
+                    "planned_resolve_chapter": planned,
+                    "dormant_chapters": since_touch,
+                    "priority": prio,
+                }
+            )
 
         if planned > 0 and ref_for_foreshadow >= planned - 2:
             overdue_foreshadows.append(
@@ -282,7 +346,7 @@ def analyze_pacing_and_foreshadows(
                 }
             )
             pacing_alerts.append(
-                f"【伏笔临近回收】「{f.get('title','')}」（第{planted}章埋下，预计第{planned}章回收）——即将到期，请准备自然收网回收！"
+                f"【伏笔临近回收】#{f.get('id')}「{f.get('title','')}」（第{planted}章埋下，预计第{planned}章回收）——即将到期，请准备自然收网回收！"
             )
         elif since_touch >= threshold:
             far_from_resolve = planned > 0 and (planned - ref_for_foreshadow) > 3
@@ -301,17 +365,28 @@ def analyze_pacing_and_foreshadows(
             )
             if far_from_resolve:
                 pacing_alerts.append(
-                    f"【伏笔推进提醒】「{f.get('title','')}」（第{planted}章埋下，上次推进第{last_touch}章，预计第{planned}章回收）——距上次推进已隔 {since_touch} 章，建议自然露出一条小线索刷新读者记忆，严禁提前揭晓真相！"
+                    f"【伏笔推进提醒】#{f.get('id')}「{f.get('title','')}」（第{planted}章埋下，上次推进第{last_touch}章，预计第{planned}章回收）——距上次推进已隔 {since_touch} 章，建议自然露出一条小线索刷新读者记忆，严禁提前揭晓真相！"
                 )
             else:
                 pacing_alerts.append(
-                    f"【伏笔超时提醒】「{f.get('title','')}」（第{planted}章埋下，上次推进第{last_touch}章，已隔 {since_touch} 章未推进，优先级:{prio}）——请在本章或下章推进线索或回收填坑！"
+                    f"【伏笔超时提醒】#{f.get('id')}「{f.get('title','')}」（第{planted}章埋下，上次推进第{last_touch}章，已隔 {since_touch} 章未推进，优先级:{prio}）——请在本章或下章推进线索或回收填坑！"
                 )
 
     return {
         "emotion_curve": emotion_curve,
         "pacing_alerts": pacing_alerts,
         "overdue_foreshadows": overdue_foreshadows,
+        "upcoming_foreshadows": upcoming_foreshadows,
+        "dormant_foreshadows": dormant_foreshadows,
+        "ecg_stats": {
+            "window_size": len(last20),
+            "negative_count": neg_cnt_20,
+            "negative_ratio": neg_ratio_20,
+            "healthy_range": "15%–25%",
+            "min_emotion_limit": min_emotion,
+            "consecutive_no_negative": no_neg_streak,
+            "consecutive_negative": neg_streak,
+        },
     }
 
 
@@ -1543,9 +1618,11 @@ def apply_state_diff_to_db(
             for d in diffs:
                 stats_diff.append({"character": ch_obj["name"], **d})
 
-    # Automatically refresh last_seen_chapter for any existing characters mentioned in prose
+    # Automatically refresh last_seen_chapter for living/active characters mentioned in prose (skip dead/retired per #14)
     if chapter_content and chapter_no > 0:
         for c in list_characters(book_id, db_path=db_path):
+            if c.get("status") in ("dead", "retired"):
+                continue
             if int(c.get("last_seen_chapter") or 0) >= chapter_no:
                 continue
             terms = _valid_recall_terms(c)
@@ -1578,13 +1655,17 @@ def apply_state_diff_to_db(
             target_title = ""
             note = ""
             if isinstance(item, dict):
-                target_id = item.get("id")
+                target_id = item.get("foreshadow_id") or item.get("id")
                 target_title = str(item.get("title") or "").strip()
                 note = str(item.get("note") or item.get("progress") or "").strip()
             elif isinstance(item, int):
                 target_id = item
             elif isinstance(item, str):
-                target_title = item.strip()
+                s = item.strip()
+                if s.isdigit():
+                    target_id = int(s)
+                else:
+                    target_title = s
             matched = None
             if target_id:
                 matched = next((f for f in existing_open_for_prog if int(f["id"]) == int(target_id)), None)
@@ -1594,16 +1675,37 @@ def apply_state_diff_to_db(
                 touch_foreshadow(int(matched["id"]), chapter_no, note=note, db_path=db_path)
                 fs_progressed += 1
 
-    resolved_titles = [str(t).strip() for t in (state_diff.get("resolved_foreshadows") or []) if str(t).strip()]
-    if resolved_titles:
+    # #8 Support resolving foreshadows by integer foreshadow_id, numeric string, dict, OR title string
+    resolved_items = state_diff.get("resolved_foreshadows") or []
+    if resolved_items:
         existing_open = list_foreshadows(book_id, status="open", db_path=db_path)
-        for f in existing_open:
-            if any(rt in f["title"] or f["title"] in rt for rt in resolved_titles):
+        resolved_ids_done: Set[int] = set()
+        for item in resolved_items:
+            target_id = None
+            target_title = ""
+            if isinstance(item, dict):
+                target_id = item.get("foreshadow_id") or item.get("id")
+                target_title = str(item.get("title") or "").strip()
+            elif isinstance(item, int):
+                target_id = item
+            elif isinstance(item, str):
+                s = item.strip()
+                if s.isdigit():
+                    target_id = int(s)
+                else:
+                    target_title = s
+            matched = None
+            if target_id:
+                matched = next((f for f in existing_open if int(f["id"]) == int(target_id)), None)
+            if not matched and target_title:
+                matched = next((f for f in existing_open if target_title in f["title"] or f["title"] in target_title), None)
+            if matched and int(matched["id"]) not in resolved_ids_done:
                 update_foreshadow(
-                    f["id"],
+                    int(matched["id"]),
                     {"status": "resolved", "resolved_chapter": chapter_no, "last_touched_chapter": chapter_no},
                     db_path=db_path,
                 )
+                resolved_ids_done.add(int(matched["id"]))
                 fs_resolved += 1
 
     timeline_added = 0

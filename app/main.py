@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import threading
 import uuid
 import zipfile
@@ -92,6 +93,7 @@ from app.db import (
     update_foreshadow,
     update_timeline_event,
     update_volume,
+    update_volume_by_no,
     upgrade_default_skill_presets,
     upsert_book_metrics,
     upsert_chapter,
@@ -540,6 +542,8 @@ class CharacterReq(BaseModel):
     affinity_type: Optional[str] = None
     affinity_delta: Optional[int] = Field(default=None, ge=-30, le=30)
     affinity_stage: Optional[str] = None
+    is_protagonist: Optional[bool] = None
+    allow_revive: bool = False
 
 
 class CharacterPatchReq(BaseModel):
@@ -564,6 +568,8 @@ class CharacterPatchReq(BaseModel):
     affinity_type: Optional[str] = None
     affinity_delta: Optional[int] = Field(default=None, ge=-30, le=30)
     affinity_stage: Optional[str] = None
+    is_protagonist: Optional[bool] = None
+    allow_revive: bool = False
 
 
 class ForeshadowReq(BaseModel):
@@ -693,7 +699,7 @@ class FactionPatchReq(BaseModel):
 
 class MemorySummaryReq(BaseModel):
     scope: str = "arc"  # arc | volume
-    volume_no: int = Field(default=1, ge=1)
+    volume_no: Optional[int] = Field(default=None, ge=1)
     start_chapter: int = Field(..., ge=1)
     end_chapter: int = Field(..., ge=1)
     summary: str = Field(..., min_length=10, max_length=1200)
@@ -732,6 +738,20 @@ class VolumeReq(BaseModel):
     goal: str = ""
     climax: str = ""
     status: str = "active"
+    start_chapter: int = Field(default=0, ge=0)
+    end_chapter: int = Field(default=0, ge=0)
+
+
+class VolumePatchReq(BaseModel):
+    title: Optional[str] = None
+    target_words: Optional[int] = Field(default=None, ge=5000, le=2000000)
+    main_map: Optional[str] = None
+    main_boss: Optional[str] = None
+    goal: Optional[str] = None
+    climax: Optional[str] = None
+    status: Optional[str] = None
+    start_chapter: Optional[int] = Field(default=None, ge=0)
+    end_chapter: Optional[int] = Field(default=None, ge=0)
 
 
 class AgentBookInitReq(BaseModel):
@@ -1152,7 +1172,7 @@ def get_book_detail(book_id: int):
         raise HTTPException(status_code=404, detail="未找到该书")
     chapters = list_chapters(book_id)
     foreshadows = list_foreshadows(book_id)
-    pacing = analyze_pacing_and_foreshadows(chapters, foreshadows)
+    pacing = analyze_pacing_and_foreshadows(chapters, foreshadows, min_emotion=int(b.get("min_emotion") or -2))
     return {
         "book": b,
         "volumes": list_volumes(book_id),
@@ -1712,7 +1732,9 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         memory_summaries=memory_summaries,
         implicit_recall_fn=run_implicit_entity_recall,
     )
-    pacing = analyze_pacing_and_foreshadows(chapters, foreshadows, target_chapter_no=int(ch["chapter_no"]))
+    pacing = analyze_pacing_and_foreshadows(
+        chapters, foreshadows, target_chapter_no=int(ch["chapter_no"]), min_emotion=int(book.get("min_emotion") or -2)
+    )
     compression_alerts = detect_missing_compressions(book["id"])
     unwritten_cnt = sum(1 for c in chapters if c.get("status") == "outline" or not str(c.get("content") or "").strip())
     outline_warning = (
@@ -1735,7 +1757,10 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "memory_context": prompts["memory_context"],
         "memory_stats": prompts.get("memory_stats") or {},
         "pacing_alerts": pacing["pacing_alerts"],
+        "ecg_stats": pacing.get("ecg_stats") or {},
         "overdue_foreshadows": pacing["overdue_foreshadows"],
+        "upcoming_foreshadows": pacing.get("upcoming_foreshadows") or [],
+        "dormant_foreshadows": pacing.get("dormant_foreshadows") or [],
         "memes": meme_res["items"],
         "meme_source": meme_res["source"],
         "pinned_memes_endpoint": f"/api/agent/memes?pinned_only=true&limit=50&book_id={book['id']}",
@@ -1926,6 +1951,19 @@ def agent_upsert_volume(book_id: int, req: VolumeReq):
     if not get_book(book_id):
         raise HTTPException(status_code=404, detail="未找到该书")
     return {"ok": True, "item": upsert_volume(book_id, req.model_dump())}
+
+
+@app.patch("/api/agent/books/{book_id}/volumes/{volume_no}", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
+def agent_patch_volume_by_no(book_id: int, volume_no: int, req: VolumePatchReq):
+    """#9 Dynamically adjust a volume's start_chapter / end_chapter / title during live serialization."""
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    patch = req.model_dump(exclude_unset=True)
+    updated = update_volume_by_no(book_id, volume_no, patch)
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到该卷")
+    add_task_log("agent_patch_volume", "success", f"book_id={book_id} 第{volume_no}卷更新：{list(patch.keys())}")
+    return {"ok": True, "item": updated}
 
 
 @app.post("/api/agent/books/{book_id}/foreshadows", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
@@ -2296,20 +2334,59 @@ def agent_batch_upsert_outlines(book_id: int, req: AgentBatchOutlinesReq):
 
 
 @app.get("/api/books/{book_id}/export/txt", dependencies=[Depends(verify_read_auth)], response_class=PlainTextResponse)
-def export_book_txt(book_id: int):
+def export_book_txt(book_id: int, volume_no: Optional[int] = Query(default=None)):
+    """#16 Clean TXT export (whole book or single volume, strips any stray <!-- META --> header)."""
     book = get_book(book_id)
     if not book:
         raise HTTPException(status_code=404, detail="未找到该书")
-    chapters = [c for c in list_chapters(book_id) if c.get("content")]
-    lines = [f"《{book['title']}》", f"简介：{book.get('blurb', '')}", "", "=" * 40, ""]
+    chapters = [
+        c for c in list_chapters(book_id)
+        if c.get("content") and (volume_no is None or int(c.get("volume_no") or 1) == int(volume_no))
+    ]
+    header = f"《{book['title']}》" + (f" · 第{volume_no}卷" if volume_no is not None else "")
+    lines = [header, f"简介：{book.get('blurb', '')}", "", "=" * 40, ""]
     for c in chapters:
+        body = re.sub(r"^<!--\s*META\s*\{[\s\S]*?\}\s*-->\s*", "", str(c["content"] or "")).strip()
         lines.append(f"第{c['chapter_no']}章 {c['title']}")
         lines.append("")
-        lines.append(c["content"])
+        lines.append(body)
         lines.append("")
         lines.append("-" * 30)
         lines.append("")
     return "\n".join(lines)
+
+
+@app.get("/api/books/{book_id}/export/volumes-zip", dependencies=[Depends(verify_read_auth)])
+def export_book_volumes_zip(book_id: int):
+    """#16 Clean per-volume TXT ZIP export (strips any <!-- META --> headers, preserves mobile spacing)."""
+    book = get_book(book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    chapters = [c for c in list_chapters(book_id) if c.get("content")]
+    vol_map: Dict[int, List[Dict[str, Any]]] = {}
+    for c in chapters:
+        vol_map.setdefault(int(c.get("volume_no") or 1), []).append(c)
+    vols_meta = {int(v["volume_no"]): v.get("title") or f"第{v['volume_no']}卷" for v in list_volumes(book_id)}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for vno in sorted(vol_map.keys()):
+            vtitle = vols_meta.get(vno) or str(vol_map[vno][0].get("volume_title") or f"第{vno}卷")
+            safe_vt = "".join(ch for ch in vtitle if ch not in r'\/:*?"<>|')[:24]
+            vlines = [f"《{book['title']}》第{vno}卷 {vtitle}", "", "=" * 40, ""]
+            for c in sorted(vol_map[vno], key=lambda x: int(x["chapter_no"])):
+                body = re.sub(r"^<!--\s*META\s*\{[\s\S]*?\}\s*-->\s*", "", str(c["content"] or "")).strip()
+                vlines.append(f"第{c['chapter_no']}章 {c['title']}")
+                vlines.append("")
+                vlines.append(body)
+                vlines.append("")
+                vlines.append("")
+            zf.writestr(f"第{vno:02d}卷_{safe_vt}.txt", "\n".join(vlines).strip() + "\n")
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="book_{book_id}_volumes_clean.zip"'},
+    )
 
 
 @app.get("/api/books/{book_id}/export/zip", dependencies=[Depends(verify_read_auth)])
@@ -2412,8 +2489,8 @@ def upsert_book_memory_summary(book_id: int, req: MemorySummaryReq):
     if req.end_chapter < req.start_chapter:
         raise HTTPException(status_code=400, detail="end_chapter 不能小于 start_chapter")
     item = upsert_memory_summary(book_id, req.model_dump())
-    add_task_log("memory_summary", "success", f"book_id={book_id} 写入 {item['scope']} 摘要（第{item['start_chapter']}~{item['end_chapter']}章）")
-    return {"ok": True, "item": item}
+    add_task_log("memory_summary", "success", f"book_id={book_id} 写入 {item['scope']} 摘要（第{item['volume_no']}卷 第{item['start_chapter']}~{item['end_chapter']}章）")
+    return {"ok": True, "item": item, "compression_alerts": detect_missing_compressions(book_id)}
 
 
 @app.delete("/api/summaries/{summary_id}", dependencies=[Depends(require_writer_perm("writer.delete_items"))])

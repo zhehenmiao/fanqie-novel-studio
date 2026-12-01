@@ -397,6 +397,12 @@ def init_db(db_path: Optional[str] = None) -> None:
         if "progress_notes" not in fs_cols:
             conn.execute("ALTER TABLE foreshadows ADD COLUMN progress_notes TEXT NOT NULL DEFAULT ''")
 
+        vol_cols = {r[1] for r in conn.execute("PRAGMA table_info(volumes)").fetchall()}
+        if "start_chapter" not in vol_cols:
+            conn.execute("ALTER TABLE volumes ADD COLUMN start_chapter INTEGER NOT NULL DEFAULT 0")
+        if "end_chapter" not in vol_cols:
+            conn.execute("ALTER TABLE volumes ADD COLUMN end_chapter INTEGER NOT NULL DEFAULT 0")
+
         # Seed default Fanqie Skill presets if not present
         ts = now_iso()
         for preset in DEFAULT_SKILL_PRESETS:
@@ -893,7 +899,9 @@ def _character_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["last_seen_chapter"] = int(d.get("last_seen_chapter") or 0)
     raw_aff = d.get("affinity")
     aff = -1 if raw_aff is None else int(raw_aff)
-    if is_protagonist_role(d.get("role", "")):
+    is_protag = is_protagonist_role(d.get("role", ""))
+    d["is_protagonist"] = is_protag
+    if is_protag:
         d["affinity"] = -1
         d["affinity_type"] = "bond"
         d["affinity_stage"] = ""
@@ -1135,11 +1143,19 @@ def upsert_character_with_diff(
             final_last_seen = max(ex["last_seen_chapter"], in_last_seen, chapter_no)
 
             norm_status_in = normalize_char_status(data.get("status")) if str(data.get("status") or "").strip() else ""
+            # #14 Anti-zombie lock: dead/retired characters cannot be reverted to active or have realm overwritten unless allow_revive=True
+            allow_revive = bool(data.get("allow_revive", False))
+            realm_in = str(data.get("realm_or_level") or "")
+            if ex.get("status") in ("dead", "retired") and not allow_revive:
+                if norm_status_in and norm_status_in not in ("dead", "retired"):
+                    norm_status_in = ""
+                realm_in = ""
             eff_role = str(data.get("role") or ex.get("role") or "")
+            is_protag = is_protagonist_role(eff_role) or bool(data.get("is_protagonist"))
             old_aff = int(ex.get("affinity", -1))
             in_atype = str(data.get("affinity_type") or "").strip().lower()
             final_atype = in_atype if in_atype in VALID_AFFINITY_TYPES else str(ex.get("affinity_type") or infer_affinity_type(eff_role))
-            if is_protagonist_role(eff_role):
+            if is_protag:
                 final_aff = -1
                 final_stage = ""
             else:
@@ -1192,7 +1208,7 @@ def upsert_character_with_diff(
                     str(data.get("role") or ""), str(data.get("role") or ""),
                     str(data.get("personality") or ""), str(data.get("personality") or ""),
                     str(data.get("appearance") or ""), str(data.get("appearance") or ""),
-                    str(data.get("realm_or_level") or ""), str(data.get("realm_or_level") or ""),
+                    realm_in, realm_in,
                     str(data.get("location") or ""), str(data.get("location") or ""),
                     str(data.get("relationships") or ""), str(data.get("relationships") or ""),
                     str(data.get("items_or_abilities") or ""), str(data.get("items_or_abilities") or ""),
@@ -1231,7 +1247,7 @@ def upsert_character_with_diff(
         last_seen_val = max(int(data.get("last_seen_chapter") or 0), chapter_no)
         raw_atype_in = str(data.get("affinity_type") or "").strip().lower()
         atype_init = raw_atype_in if raw_atype_in in VALID_AFFINITY_TYPES else infer_affinity_type(role_val)
-        if is_protagonist_role(role_val):
+        if is_protagonist_role(role_val) or bool(data.get("is_protagonist")):
             aff_init = -1
             stage_init = ""
         else:
@@ -1296,9 +1312,18 @@ def update_character(char_id: int, patch: Dict[str, Any], db_path: Optional[str]
         "name", "role", "personality", "appearance", "realm_or_level",
         "location", "relationships", "items_or_abilities", "status", "notes",
     }
+    allow_revive = bool(patch.get("allow_revive", False))
+    is_zombie_locked = existing.get("status") in ("dead", "retired") and not allow_revive
     sets, vals = [], []
     for k, v in patch.items():
         if k in str_allowed and v is not None:
+            if is_zombie_locked:
+                if k == "status":
+                    ns = normalize_char_status(v)
+                    if ns not in ("dead", "retired"):
+                        continue
+                elif k == "realm_or_level":
+                    continue
             sets.append(f"{k} = ?")
             vals.append(normalize_char_status(v) if k == "status" else str(v).strip())
     if patch.get("tier") is not None:
@@ -1329,7 +1354,7 @@ def update_character(char_id: int, patch: Dict[str, Any], db_path: Optional[str]
         sets.append("last_seen_chapter = ?")
         vals.append(max(0, int(patch["last_seen_chapter"])))
     eff_role = str(patch.get("role") if patch.get("role") is not None else existing.get("role") or "").strip()
-    if is_protagonist_role(eff_role):
+    if is_protagonist_role(eff_role) or bool(patch.get("is_protagonist")):
         if int(existing.get("affinity", -1)) >= 0 or str(existing.get("affinity_stage") or "") or any(
             patch.get(k) is not None for k in ("affinity", "affinity_delta", "affinity_stage")
         ):
@@ -1694,6 +1719,8 @@ def list_volumes(book_id: int, db_path: Optional[str] = None) -> List[Dict[str, 
 
 def upsert_volume(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     vol_no = max(1, int(data.get("volume_no", 1)))
+    start_ch = max(0, int(data.get("start_chapter") or 0))
+    end_ch = max(0, int(data.get("end_chapter") or 0))
     ts = now_iso()
     with get_conn(db_path) as conn:
         existing = conn.execute(
@@ -1711,6 +1738,8 @@ def upsert_volume(book_id: int, data: Dict[str, Any], db_path: Optional[str] = N
                     goal = CASE WHEN ? != '' THEN ? ELSE goal END,
                     climax = CASE WHEN ? != '' THEN ? ELSE climax END,
                     status = CASE WHEN ? != '' THEN ? ELSE status END,
+                    start_chapter = CASE WHEN ? > 0 THEN ? ELSE start_chapter END,
+                    end_chapter = CASE WHEN ? > 0 THEN ? ELSE end_chapter END,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -1722,6 +1751,8 @@ def upsert_volume(book_id: int, data: Dict[str, Any], db_path: Optional[str] = N
                     str(data.get("goal") or ""), str(data.get("goal") or ""),
                     str(data.get("climax") or ""), str(data.get("climax") or ""),
                     str(data.get("status") or ""), str(data.get("status") or ""),
+                    start_ch, start_ch,
+                    end_ch, end_ch,
                     ts,
                     existing["id"],
                 ),
@@ -1732,8 +1763,8 @@ def upsert_volume(book_id: int, data: Dict[str, Any], db_path: Optional[str] = N
         cur = conn.execute(
             """
             INSERT INTO volumes (
-                book_id, volume_no, title, target_words, main_map, main_boss, goal, climax, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                book_id, volume_no, title, target_words, main_map, main_boss, goal, climax, status, start_chapter, end_chapter, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 book_id,
@@ -1745,6 +1776,8 @@ def upsert_volume(book_id: int, data: Dict[str, Any], db_path: Optional[str] = N
                 str(data.get("goal") or "").strip()[:400],
                 str(data.get("climax") or "").strip()[:400],
                 str(data.get("status") or ("active" if vol_no == 1 else "planned")).strip()[:20],
+                start_ch,
+                end_ch,
                 ts,
                 ts,
             ),
@@ -1754,7 +1787,7 @@ def upsert_volume(book_id: int, data: Dict[str, Any], db_path: Optional[str] = N
 
 
 def update_volume(vol_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    allowed = {"volume_no", "title", "target_words", "main_map", "main_boss", "goal", "climax", "status"}
+    allowed = {"volume_no", "title", "target_words", "main_map", "main_boss", "goal", "climax", "status", "start_chapter", "end_chapter"}
     sets, vals = [], []
     for k, v in patch.items():
         if k in allowed and v is not None:
@@ -1769,6 +1802,18 @@ def update_volume(vol_id: int, patch: Dict[str, Any], db_path: Optional[str] = N
         conn.execute(f"UPDATE volumes SET {', '.join(sets)} WHERE id = ?", vals)
         row = conn.execute("SELECT * FROM volumes WHERE id = ?", (vol_id,)).fetchone()
         return dict(row) if row else None
+
+
+def update_volume_by_no(book_id: int, volume_no: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """#9 Dynamically adjust a volume's start_chapter / end_chapter / title by (book_id, volume_no)."""
+    with get_conn(db_path) as conn:
+        existing = conn.execute(
+            "SELECT id FROM volumes WHERE book_id = ? AND volume_no = ?",
+            (book_id, int(volume_no)),
+        ).fetchone()
+    if not existing:
+        return upsert_volume(book_id, {"volume_no": int(volume_no), **patch}, db_path=db_path)
+    return update_volume(int(existing["id"]), patch, db_path=db_path)
 
 
 def delete_volume(vol_id: int, db_path: Optional[str] = None) -> bool:
@@ -2322,13 +2367,28 @@ def upsert_memory_summary(book_id: int, data: Dict[str, Any], db_path: Optional[
     scope = str(data.get("scope") or "arc").strip().lower()
     if scope not in ("arc", "volume"):
         scope = "arc"
-    vol_no = max(1, int(data.get("volume_no") or 1))
     start_ch = max(1, int(data.get("start_chapter") or 1))
     end_ch = max(start_ch, int(data.get("end_chapter") or start_ch))
+    raw_vol = data.get("volume_no")
     summary = str(data.get("summary") or "").strip()[:1200]
     kc = data.get("key_changes_json") if isinstance(data.get("key_changes_json"), dict) else {}
     ts = now_iso()
     with get_conn(db_path) as conn:
+        if raw_vol is not None and int(raw_vol) >= 1:
+            vol_no = int(raw_vol)
+        else:
+            # Infer volume_no from chapters at start_ch when omitted so volume alerts always clear cleanly (#9)
+            ch_v = conn.execute(
+                "SELECT volume_no FROM chapters WHERE book_id = ? AND chapter_no BETWEEN ? AND ? ORDER BY chapter_no ASC LIMIT 1",
+                (book_id, start_ch, end_ch),
+            ).fetchone()
+            vol_no = max(1, int(ch_v["volume_no"])) if ch_v else 1
+        if scope == "volume":
+            # Keep one authoritative volume summary per (book_id, volume_no) when boundaries are adjusted
+            conn.execute(
+                "DELETE FROM memory_summaries WHERE book_id = ? AND scope = 'volume' AND volume_no = ? AND NOT (start_chapter = ? AND end_chapter = ?)",
+                (book_id, vol_no, start_ch, end_ch),
+            )
         conn.execute(
             """
             INSERT INTO memory_summaries (
@@ -2371,6 +2431,7 @@ def _detect_missing_compressions_in_conn(conn: sqlite3.Connection, book_id: int)
     ).fetchall()
     covered_ranges = [(int(r["start_chapter"]), int(r["end_chapter"])) for r in existing if r["scope"] in ("arc", "volume")]
     vol_covered = {int(r["volume_no"]) for r in existing if r["scope"] == "volume"}
+    vol_ranges = [(int(r["start_chapter"]), int(r["end_chapter"])) for r in existing if r["scope"] == "volume"]
 
     max_block = (max_written // 10) * 10
     for end_ch in range(10, max_block + 1, 10):
@@ -2391,18 +2452,22 @@ def _detect_missing_compressions_in_conn(conn: sqlite3.Connection, book_id: int)
     vols_seen = sorted({int(r["volume_no"]) for r in ch_rows})
     if len(vols_seen) >= 2:
         for prev_vol in vols_seen[:-1]:
-            if prev_vol not in vol_covered:
-                v_chs = [int(r["chapter_no"]) for r in ch_rows if int(r["volume_no"]) == prev_vol]
-                if v_chs:
-                    alerts.append(
-                        {
-                            "scope": "volume",
-                            "volume_no": prev_vol,
-                            "start_chapter": min(v_chs),
-                            "end_chapter": max(v_chs),
-                            "message": f"📦 [建议卷终归档] 第 {prev_vol} 卷（第 {min(v_chs)}~{max(v_chs)} 章）尚未生成卷终遗产摘要",
-                        }
-                    )
+            v_chs = [int(r["chapter_no"]) for r in ch_rows if int(r["volume_no"]) == prev_vol]
+            if not v_chs:
+                continue
+            vmin, vmax = min(v_chs), max(v_chs)
+            # Clear volume alert if matched either by explicit volume_no OR by covering chapter span (#9)
+            range_covered = any(s <= vmin and e >= vmax for s, e in vol_ranges)
+            if prev_vol not in vol_covered and not range_covered:
+                alerts.append(
+                    {
+                        "scope": "volume",
+                        "volume_no": prev_vol,
+                        "start_chapter": vmin,
+                        "end_chapter": vmax,
+                        "message": f"📦 [建议卷终归档] 第 {prev_vol} 卷（第 {vmin}~{vmax} 章）尚未生成卷终遗产摘要",
+                    }
+                )
     return alerts
 
 

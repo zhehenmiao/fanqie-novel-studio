@@ -2354,6 +2354,145 @@ def test_batch2_markdown_gate_lint_rules_polish_published_lock_and_historical_au
     assert chars_now["赵无极"]["status"] == "dead"
 
 
+def test_batch3_ecg_foreshadow_ids_volumes_anti_zombie_and_clean_export(client: TestClient):
+    import io as _io
+    import zipfile as _zipfile
+    from app import db as db_mod
+    from app.writer import analyze_pacing_and_foreshadows
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_b3_key"})
+    writer_h = {"Authorization": "Bearer fnw_b3_key"}
+
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "三批精细运维测试书",
+            "genre": "玄幻修仙",
+            "min_emotion": -2,
+            "volumes": [
+                {"volume_no": 1, "title": "起势卷", "start_chapter": 1, "end_chapter": 10},
+                {"volume_no": 2, "title": "风暴卷", "start_chapter": 11, "end_chapter": 25},
+            ],
+            "characters": [
+                {"name": "陆九", "role": "主角", "is_protagonist": True, "affinity": 99},
+                {"name": "血影老魔", "role": "反派", "status": "dead", "realm_or_level": "元婴后期"},
+            ],
+            "foreshadows": [
+                {"title": "超长容易打错字的青铜古灯真实来历与幕后师门线索", "planted_chapter": 1, "planned_resolve_chapter": 22, "priority": "high"},
+                {"title": "长期沉睡的断剑秘闻", "planted_chapter": 1, "planned_resolve_chapter": 60, "priority": "normal"},
+            ],
+            "chapters": [{"chapter_no": i, "volume_no": 1 if i <= 10 else 2, "title": f"第{i}章测试"} for i in range(1, 21)],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+    fs1_id = bk["foreshadows"][0]["id"]
+    fs2_id = bk["foreshadows"][1]["id"]
+    ch_by_no = {c["chapter_no"]: c for c in bk["chapters"]}
+
+    # 1. #5 ECG stats: 8+ consecutive non-negative chapters triggers flat reminder; < min_emotion triggers warning
+    sample_chs = [{"chapter_no": i, "content": "测试正文" * 20, "word_count": 80, "emotion_score": 2} for i in range(1, 10)]
+    p_flat = analyze_pacing_and_foreshadows(sample_chs, [], target_chapter_no=10, min_emotion=-2)
+    assert p_flat["ecg_stats"]["consecutive_no_negative"] == 9
+    assert any("节奏偏平提醒" in a for a in p_flat["pacing_alerts"])
+
+    sample_dark = [{"chapter_no": i, "content": "测试正文" * 20, "word_count": 80, "emotion_score": -3} for i in range(1, 5)]
+    p_dark = analyze_pacing_and_foreshadows(sample_dark, [], target_chapter_no=5, min_emotion=-2)
+    assert any("压抑过长警告" in a for a in p_dark["pacing_alerts"])
+    assert any("低于情绪深谷底线警告" in a for a in p_dark["pacing_alerts"])
+
+    # 2. #8 Foreshadow upcoming (<=5 ch) & dormant (>=15 ch) in writing-pack + resolve by integer ID!
+    pack20 = client.get(f"/api/agent/writing-pack/{ch_by_no[20]['id']}", headers=writer_h).json()
+    assert any(u["id"] == fs1_id and u["chapters_left"] == 2 for u in pack20["upcoming_foreshadows"])
+    assert any(d["id"] == fs2_id and d["dormant_chapters"] >= 15 for d in pack20["dormant_foreshadows"])
+
+    clean_block = (
+        "暮色漫上屋檐，院中石桌上的粗陶壶冒着淡淡白气。\n\n"
+        "陆九拎起铜壶给青瓷碗续了半盏温茶，目光落在远处山门。\n\n"
+        "台阶下走来两名背剑弟子，脚底石板踩出清晰的沙沙声。\n\n"
+        "“师尊，山下那位掌柜送来一只漆盒，说务必亲手交给你。”小徒弟递过木盒。\n\n"
+    )
+    prose20 = (clean_block * 20) + "漆盒打开的刹那，半枚生锈铁牌竟自行浮空震颤！"
+    sub20 = client.post(
+        f"/api/agent/submit-chapter/{ch_by_no[20]['id']}",
+        headers=writer_h,
+        json={
+            "content": prose20,
+            "progressed_foreshadows": [{"foreshadow_id": fs2_id, "note": "盒中铁牌提及断剑"}],
+            "resolved_foreshadows": [fs1_id],
+            "status": "ready",
+        },
+    ).json()
+    assert sub20["state_applied"]["fs_progressed"] == 1
+    assert sub20["state_applied"]["fs_resolved"] == 1
+    fs_after = {f["id"]: f for f in client.get(f"/api/books/{bid}", headers=admin_h).json()["foreshadows"]}
+    assert fs_after[fs1_id]["status"] == "resolved"
+    assert fs_after[fs1_id]["resolved_chapter"] == 20
+    assert fs_after[fs2_id]["last_touched_chapter"] == 20
+
+    # 3. #9 Volume boundary PATCH + volume summary clears compression_alerts cleanly
+    vp = client.patch(
+        f"/api/agent/books/{bid}/volumes/1",
+        headers=writer_h,
+        json={"start_chapter": 1, "end_chapter": 8, "title": "起势卷（提前收卷）"},
+    )
+    assert vp.status_code == 200
+    assert vp.json()["item"]["end_chapter"] == 8
+    assert vp.json()["item"]["title"] == "起势卷（提前收卷）"
+
+    # Write ch1 (vol 1) & ch11 (vol 2) so vol 1 alert appears, then clear it via volume summary
+    db_mod.update_chapter(ch_by_no[1]["id"], {"content": prose20, "status": "ready"})
+    db_mod.update_chapter(ch_by_no[11]["id"], {"content": prose20, "status": "ready"})
+    alerts_before = client.get(f"/api/books/{bid}", headers=admin_h).json()["compression_alerts"]
+    assert any(a["scope"] == "volume" and a["volume_no"] == 1 for a in alerts_before)
+    sum_res = client.post(
+        f"/api/agent/books/{bid}/summaries",
+        headers=writer_h,
+        json={"scope": "volume", "volume_no": 1, "start_chapter": 1, "end_chapter": 8, "summary": "第一卷提前收卷：主角智破血影老魔杀局，确立山头地位。"},
+    ).json()
+    assert not any(a["scope"] == "volume" and a["volume_no"] == 1 for a in sum_res["compression_alerts"])
+
+    # 4. #12 Protagonist hard lock + #14 Dead character anti-zombie lock!
+    chars0 = {c["name"]: c for c in client.get(f"/api/books/{bid}", headers=admin_h).json()["characters"]}
+    assert chars0["陆九"]["affinity"] == -1 and chars0["陆九"]["is_protagonist"] is True
+    dead_id = chars0["血影老魔"]["id"]
+    # Try to revive dead villain WITHOUT allow_revive -> blocked!
+    z1 = client.patch(
+        f"/api/characters/{dead_id}",
+        headers=admin_h,
+        json={"status": "active", "realm_or_level": "大乘期"},
+    ).json()["item"]
+    assert z1["status"] == "dead"
+    assert z1["realm_or_level"] == "元婴后期"
+    # Explicit allow_revive=True unlocks it when author truly intends resurrection
+    z2 = client.patch(
+        f"/api/characters/{dead_id}",
+        headers=admin_h,
+        json={"status": "active", "realm_or_level": "残魂重塑", "allow_revive": True},
+    ).json()["item"]
+    assert z2["status"] == "active"
+    assert z2["realm_or_level"] == "残魂重塑"
+
+    # 5. #16 Clean whole-book TXT & per-volume ZIP export strips any <!-- META --> headers
+    db_mod.update_chapter(ch_by_no[1]["id"], {"content": '<!-- META {"chapter_no": 1} -->\n\n纯净正文首段。'})
+    txt_resp = client.get(f"/api/books/{bid}/export/txt", headers=admin_h)
+    assert txt_resp.status_code == 200
+    assert "<!-- META" not in txt_resp.text
+    assert "纯净正文首段。" in txt_resp.text
+
+    vzip_resp = client.get(f"/api/books/{bid}/export/volumes-zip", headers=admin_h)
+    assert vzip_resp.status_code == 200
+    with _zipfile.ZipFile(_io.BytesIO(vzip_resp.content)) as zf:
+        names = zf.namelist()
+        assert len(names) == 2
+        assert any("第01卷" in n for n in names)
+        assert any("第02卷" in n for n in names)
+        v1_txt = zf.read(next(n for n in names if "第01卷" in n)).decode("utf-8")
+        assert "<!-- META" not in v1_txt and "纯净正文首段。" in v1_txt
+
+
 
 
 
