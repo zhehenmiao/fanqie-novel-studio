@@ -1896,6 +1896,9 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
             norm_scenes = normalize_scene_tags(raw_scenes, max_tags=3)
             raw_md = str(data.get("meme_density") or "").strip().lower()
             md_val = normalize_meme_density(raw_md, default="") if raw_md else ""
+            has_em = data.get("emotion_score") is not None
+            em_val = max(-5, min(5, int(data["emotion_score"]))) if has_em else 0
+            em_note = str(data.get("emotion_note") or "").strip()
             conn.execute(
                 """
                 UPDATE chapters
@@ -1906,6 +1909,8 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                     outline = ?,
                     hook_plan = ?,
                     meme_density = CASE WHEN ? != '' THEN ? ELSE meme_density END,
+                    emotion_score = CASE WHEN ? = 1 THEN ? ELSE emotion_score END,
+                    emotion_note = CASE WHEN ? != '' THEN ? ELSE emotion_note END,
                     content = CASE WHEN ? != '' THEN ? ELSE content END,
                     word_count = CASE WHEN ? != '' THEN ? ELSE word_count END,
                     summary = CASE WHEN ? != '' THEN ? ELSE summary END,
@@ -1921,6 +1926,8 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                     str(data.get("outline") or existing["outline"]).strip(),
                     str(data.get("hook_plan") or existing["hook_plan"]).strip(),
                     md_val, md_val,
+                    1 if has_em else 0, em_val,
+                    em_note, em_note,
                     content, content,
                     content, word_count,
                     str(data.get("summary") or ""), str(data.get("summary") or ""),
@@ -1936,13 +1943,15 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
         norm_scenes_new = normalize_scene_tags(data.get("scene_tags") or [], max_tags=3)
         raw_md_new = str(data.get("meme_density") or "").strip().lower()
         md_new = normalize_meme_density(raw_md_new, default="") if raw_md_new else ""
+        em_new = max(-5, min(5, int(data["emotion_score"]))) if data.get("emotion_score") is not None else 0
+        em_note_new = str(data.get("emotion_note") or "").strip()
         cur = conn.execute(
             """
             INSERT INTO chapters (
                 book_id, volume_no, volume_title, chapter_no, title, scene_tags,
-                outline, hook_plan, meme_density, content, summary, word_count, used_meme_terms,
+                outline, hook_plan, meme_density, emotion_score, emotion_note, content, summary, word_count, used_meme_terms,
                 state_diff, quality_report, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 book_id,
@@ -1954,6 +1963,8 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                 str(data.get("outline") or "").strip(),
                 str(data.get("hook_plan") or "").strip(),
                 md_new,
+                em_new,
+                em_note_new,
                 content,
                 str(data.get("summary") or "").strip(),
                 word_count,

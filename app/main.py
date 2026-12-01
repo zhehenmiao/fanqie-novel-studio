@@ -618,6 +618,8 @@ class ChapterCreateReq(BaseModel):
     title: str = Field(..., min_length=1, max_length=80)
     scene_tags: List[str] = Field(default_factory=list)
     meme_density: Optional[str] = None
+    emotion_score: Optional[int] = Field(default=None, ge=-5, le=5)
+    emotion_note: str = ""
     outline: str = ""
     hook_plan: str = ""
     content: str = ""
@@ -1927,6 +1929,9 @@ def agent_create_book(req: AgentBookInitReq):
                     "chapter_no": ch.get("chapter_no", idx),
                     "title": ch.get("title") or f"第{idx}章",
                     "scene_tags": ch.get("scene_tags") or [],
+                    "meme_density": ch.get("meme_density") or "",
+                    "emotion_score": ch.get("emotion_score"),
+                    "emotion_note": ch.get("emotion_note") or "",
                     "outline": ch.get("outline") or "",
                     "hook_plan": ch.get("hook_plan") or "",
                     "status": "outline",
