@@ -319,6 +319,26 @@ _RE_COMIC_SFX_LINE = re.compile(COMIC_ONOMATOPOEIA_LINE_PATTERN)
 _RE_ELONGATED_DASH = re.compile(ELONGATED_DASH_PATTERN)
 _RE_SFX_DASH = re.compile(ONOMATOPOEIA_DASH_PATTERN)
 _RE_REPEAT_BANG_SFX = re.compile(REPEATED_BANG_SFX_PATTERN)
+_RE_MD_BOLD = re.compile(r"\*\*")
+_RE_MD_HEADING = re.compile(r"^#{1,6}\s*")
+_RE_MD_FENCE = re.compile(r"```")
+_RE_MD_QUOTE = re.compile(r"^>\s+")
+
+
+def detect_markdown_artifacts(content: str) -> List[Dict[str, Any]]:
+    """#6 Explicitly flag stray Markdown tokens (**, ##, ```, > ) with exact paragraph number instead of silently stripping."""
+    hits: List[Dict[str, Any]] = []
+    paras = [p.strip() for p in str(content or "").split("\n") if p.strip()]
+    for idx, p in enumerate(paras, 1):
+        if _RE_MD_FENCE.search(p):
+            hits.append({"para_no": idx, "kind": "code_fence", "match": "```", "preview": p[:32]})
+        elif _RE_MD_HEADING.match(p) and (p.startswith("##") or p.startswith("# ")):
+            hits.append({"para_no": idx, "kind": "heading", "match": p[:12], "preview": p[:32]})
+        elif _RE_MD_BOLD.search(p):
+            hits.append({"para_no": idx, "kind": "bold", "match": "**", "preview": p[:32]})
+        elif _RE_MD_QUOTE.match(p):
+            hits.append({"para_no": idx, "kind": "blockquote", "match": "> ", "preview": p[:32]})
+    return hits
 
 
 def detect_comic_onomatopoeia(content: str) -> List[Dict[str, Any]]:
@@ -407,9 +427,11 @@ def evaluate_chapter_quality(
     book: Dict[str, Any],
     recent_chapters: Optional[List[Dict[str, Any]]] = None,
     known_character_names: Optional[List[str]] = None,
+    raw_content: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Audit chapter prose with per-book strict word bounds, pinpoint paragraph diagnostics & comic-SFX gate."""
+    """Audit chapter prose with per-book strict word bounds, Markdown/SFX hard gates & pinpoint diagnostics."""
     content = str(chapter.get("content") or "").strip()
+    md_source = str(raw_content if raw_content is not None else content).strip()
     wc = count_chinese_words(content)
     mode_id = str(book.get("mode") or "serial")
     mode_cfg = MODE_MAP.get(mode_id, MODE_MAP["serial"])
@@ -435,6 +457,7 @@ def evaluate_chapter_quality(
             "ai_cliches_found": [],
             "cliche_hits": [],
             "onomatopoeia_hits": [],
+            "markdown_hits": [],
             "long_paragraphs": [],
             "monotone_starts": [],
             "monotone_runs": [],
@@ -549,6 +572,13 @@ def evaluate_chapter_quality(
         issues.append(f"检测到 {len(onomatopoeia_hits)} 处漫画式拟声词/拖长破折号（{ono_hint}），请改用具体物理冲击与动作细节描写")
         score -= min(24, len(onomatopoeia_hits) * 8)
 
+    # 6.6. #6 Hard Gate: Explicit Markdown artifact detection (NEVER silently swallow ** / ## / ```)
+    markdown_hits = detect_markdown_artifacts(md_source)
+    if markdown_hits:
+        md_hint = "、".join(f"第{h['para_no']}段「{h['match']}」" for h in markdown_hits[:4])
+        issues.append(f"检测到 {len(markdown_hits)} 处残留 Markdown 符号（{md_hint}），请清理后再提交")
+        score -= min(24, len(markdown_hits) * 10)
+
     # 7. Advisory record check on used_meme_terms (#7: NEVER blocks or deducts score — frees writer creativity!)
     declared_memes = [str(t).strip() for t in (chapter.get("used_meme_terms") or []) if str(t).strip()]
     unverified_memes: List[str] = []
@@ -608,6 +638,7 @@ def evaluate_chapter_quality(
         "ai_cliches_found": cliches[:10],
         "cliche_hits": cliche_hits[:10],
         "onomatopoeia_hits": onomatopoeia_hits[:10],
+        "markdown_hits": markdown_hits[:10],
         "long_paragraphs": long_paragraphs[:10],
         "monotone_starts": monotone_starts[:4],
         "monotone_runs": monotone_runs[:6],

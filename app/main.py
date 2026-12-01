@@ -23,13 +23,18 @@ from app.config import (
     BOOK_MODES,
     CHAPTER_SCENES,
     COMBAT_MODES,
+    COMIC_ONOMATOPOEIA_LINE_PATTERN,
     COVER_STYLES,
+    CROSS_CHAPTER_TICS,
     DEFAULT_GLOBAL_WRITING_RULES,
+    ELONGATED_DASH_PATTERN,
     GLOBAL_COMBAT_TRACK_RULES,
     GLOBAL_NON_COMBAT_TRACK_RULES,
     MEME_DENSITY_LEVELS,
     MEME_INTENSITY_LEVELS,
     NOVEL_GENRES,
+    ONOMATOPOEIA_DASH_PATTERN,
+    REPEATED_BANG_SFX_PATTERN,
     infer_default_combat_mode,
     now_iso,
     settings,
@@ -118,6 +123,7 @@ from app.writer import (
     check_title_pattern_warnings,
     deconstruct_reference_to_skill,
     deep_review_chapter,
+    detect_markdown_artifacts,
     estimate_chapter_emotion,
     evaluate_chapter_quality,
     extract_chapter_state_diff,
@@ -792,6 +798,23 @@ class AgentSubmitChapterReq(BaseModel):
     dry_run: bool = False
     apply_state_on_draft: bool = False
     auto_sync_state: bool = False  # If True and Agent omitted summary/updates, use built-in LLM to extract
+    skip_state_update: bool = False  # #10 Plan B: skip all character/faction/foreshadow/timeline state writebacks
+    allow_reopen_published: bool = False  # #11 Guard: must be True to allow submit-chapter to overwrite a published chapter
+    skip_ai_audit: bool = False  # #13 Skip background DeepSeek daemon when batch-polishing historical chapters
+
+
+class AgentPolishChapterReq(BaseModel):
+    """#10 Plan A: Pure text/title/metadata polish endpoint (strictly zero state writebacks; locks published status)."""
+    title: Optional[str] = None
+    content: Optional[str] = None
+    used_meme_terms: Optional[List[str]] = None
+    summary: Optional[str] = None
+    emotion_score: Optional[int] = Field(default=None, ge=-5, le=5)
+    emotion_note: Optional[str] = None
+    meme_density: Optional[str] = None
+    status: Optional[str] = None
+    dry_run: bool = False
+    skip_ai_audit: bool = True
 
 
 class AgentBatchOutlinesReq(BaseModel):
@@ -1358,11 +1381,21 @@ def preview_memes_for_book(
     )
 
 
-def _evaluate_chapter_with_context(ch: Dict[str, Any], book: Dict[str, Any]) -> Dict[str, Any]:
+def _evaluate_chapter_with_context(
+    ch: Dict[str, Any],
+    book: Dict[str, Any],
+    raw_content: Optional[str] = None,
+) -> Dict[str, Any]:
     bid = int(ch["book_id"])
     recent_chs = [c for c in list_chapters(bid) if int(c["chapter_no"]) < int(ch["chapter_no"]) and c.get("content")]
     known_names = [c["name"] for c in list_characters(bid)]
-    return evaluate_chapter_quality(ch, book, recent_chapters=recent_chs, known_character_names=known_names)
+    return evaluate_chapter_quality(
+        ch,
+        book,
+        recent_chapters=recent_chs,
+        known_character_names=known_names,
+        raw_content=raw_content,
+    )
 
 
 @app.post("/api/books/{book_id}/chapters", dependencies=[Depends(verify_admin_auth)])
@@ -1715,6 +1748,46 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
     }
 
 
+@app.get("/api/agent/lint-rules", dependencies=[Depends(verify_read_auth)])
+def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
+    """#6 Return authoritative backend lint rules + book-specific recent 3-chapter tic counts for 100% local/remote sync."""
+    recent_tic_counts: Dict[str, int] = {}
+    known_character_names: List[str] = []
+    word_bounds: Dict[str, int] = {"min": 2100, "max": 2450, "target": 2300}
+    if book_id:
+        book = get_book(book_id)
+        if book:
+            mode_id = str(book.get("mode") or "serial")
+            target_w = int(book.get("target_words_per_chapter") or (2800 if mode_id == "short_story" else 2300))
+            cmin = int(book.get("min_words_per_chapter") or 0)
+            cmax = int(book.get("max_words_per_chapter") or 0)
+            min_w = cmin if cmin > 0 else max(1500, target_w - (300 if mode_id == "short_story" else 200))
+            max_w = cmax if cmax > 0 else (target_w + (600 if mode_id == "short_story" else 150))
+            word_bounds = {"min": min_w, "max": max_w, "target": target_w}
+            known_character_names = [c["name"] for c in list_characters(book_id)]
+            recent_written = [c for c in list_chapters(book_id) if str(c.get("content") or "").strip()][-3:]
+            for tic in CROSS_CHAPTER_TICS:
+                hits_in_chs = sum(1 for rc in recent_written if tic in str(rc.get("content") or ""))
+                if hits_in_chs > 0:
+                    recent_tic_counts[tic] = hits_in_chs
+    return {
+        "ok": True,
+        "book_id": book_id,
+        "ai_cliches": AI_WEBNOVEL_CLICHES,
+        "cross_chapter_tics": CROSS_CHAPTER_TICS,
+        "banned_names": BANNED_OVERUSED_NAMES,
+        "onomatopoeia_patterns": {
+            "standalone_line": COMIC_ONOMATOPOEIA_LINE_PATTERN,
+            "elongated_dash": ELONGATED_DASH_PATTERN,
+            "sfx_dash": ONOMATOPOEIA_DASH_PATTERN,
+            "repeated_bang_sfx": REPEATED_BANG_SFX_PATTERN,
+        },
+        "recent_chapter_tic_counts": recent_tic_counts,
+        "known_character_names": known_character_names,
+        "word_bounds": word_bounds,
+    }
+
+
 @app.get("/api/agent/memes", dependencies=[Depends(verify_read_auth)])
 def agent_list_pinned_memes(
     pinned_only: bool = Query(default=True),
@@ -1900,7 +1973,23 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
     if not book:
         raise HTTPException(status_code=404, detail="未找到所属书籍")
 
-    cleaned_content = normalize_fanqie_mobile_paragraphs(req.content)
+    # #11 Published chapter anti-overwrite lock (409 Conflict unless dry_run or allow_reopen_published=True)
+    if ch.get("status") == "published" and not req.dry_run and not req.allow_reopen_published:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"第 {ch['chapter_no']} 章已发布（published），禁止通过 submit-chapter 覆盖或退回 ready/draft 以防重复发布；"
+                "如需纯修稿同步归档文本，请改用 PATCH /api/agent/chapters/{id}/polish（锁定维持 published 不变），或显式传 allow_reopen_published=true。"
+            ),
+        )
+
+    # #6 Check Markdown artifacts BEFORE normalization so stray ** / ## / ``` are explicitly flagged instead of silently stripped
+    raw_md_hits = detect_markdown_artifacts(req.content)
+    if raw_md_hits:
+        cleaned_content = "\n\n".join(line.strip() for line in str(req.content or "").splitlines() if line.strip()).strip()
+    else:
+        cleaned_content = normalize_fanqie_mobile_paragraphs(req.content)
+
     cleaned_memes = [str(t).strip() for t in req.used_meme_terms if str(t).strip()][:12]
     preview_ch = {
         **ch,
@@ -1908,7 +1997,7 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         "content": cleaned_content,
         "used_meme_terms": cleaned_memes,
     }
-    qr = _evaluate_chapter_with_context(preview_ch, book)
+    qr = _evaluate_chapter_with_context(preview_ch, book, raw_content=req.content)
 
     if req.dry_run:
         return {
@@ -1917,6 +2006,7 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
             "word_count": qr["word_count"],
             "would_pass_ready": qr["level"] == "green",
             "quality_report": qr,
+            "title_pattern_warnings": qr.get("title_pattern_warnings") or [],
         }
 
     if ch.get("content"):
@@ -1969,10 +2059,12 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         or req.timeline_event
         or req.timeline_events
     )
-    should_apply_state = (effective_status == "ready") or bool(req.apply_state_on_draft)
+    should_apply_state = (not req.skip_state_update) and ((effective_status == "ready") or bool(req.apply_state_on_draft))
     daemon_flags = get_deepseek_daemon_flags()
     daemon_wants_run = (
-        effective_status == "ready"
+        (not req.skip_ai_audit)
+        and (not req.skip_state_update)
+        and effective_status == "ready"
         and has_llm_configured()
         and any(
             daemon_flags.get(k, True)
@@ -2018,7 +2110,7 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         {
             "quality_report": qr,
             "summary": str(state_diff.get("summary") or updated.get("summary") or ""),
-            "state_diff": state_diff,
+            "state_diff": state_diff if not req.skip_state_update else (updated.get("state_diff") or {}),
         },
     ) or updated
 
@@ -2062,9 +2154,116 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         "quality_report": qr,
         "title_pattern_warnings": qr.get("title_pattern_warnings") or [],
         "downgraded_to_draft": downgraded_to_draft,
-        "state_deferred": bool(has_agent_diff and not should_apply_state),
+        "state_deferred": bool((has_agent_diff and not should_apply_state) or req.skip_state_update),
         "state_applied": applied,
         "stats_diff": applied.get("stats_diff") or [],
+        "memory_job_id": memory_job_id,
+    }
+
+
+@app.patch("/api/agent/chapters/{chapter_id}/polish", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
+def agent_polish_chapter(chapter_id: int, req: AgentPolishChapterReq, bg: BackgroundTasks):
+    """#10 Plan A + #11 + #13: Writer-Key pure prose/title polish endpoint (zero state writeback, locks published status)."""
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    book = get_book(ch["book_id"])
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到所属书籍")
+
+    raw_content = req.content if req.content is not None else str(ch.get("content") or "")
+    if req.content is not None:
+        raw_md_hits = detect_markdown_artifacts(req.content)
+        if raw_md_hits:
+            cleaned_content = "\n\n".join(line.strip() for line in str(req.content or "").splitlines() if line.strip()).strip()
+        else:
+            cleaned_content = normalize_fanqie_mobile_paragraphs(req.content)
+    else:
+        cleaned_content = str(ch.get("content") or "")
+
+    next_title = (req.title.strip()[:60] if (req.title is not None and req.title.strip()) else ch["title"])
+    next_memes = (
+        [str(t).strip() for t in req.used_meme_terms if str(t).strip()][:12]
+        if req.used_meme_terms is not None
+        else (ch.get("used_meme_terms") or [])
+    )
+    preview_ch = {
+        **ch,
+        "title": next_title,
+        "content": cleaned_content,
+        "used_meme_terms": next_memes,
+    }
+    qr = _evaluate_chapter_with_context(preview_ch, book, raw_content=raw_content)
+
+    if req.dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "word_count": qr["word_count"],
+            "would_pass_ready": qr["level"] == "green",
+            "quality_report": qr,
+            "title_pattern_warnings": qr.get("title_pattern_warnings") or [],
+            "published_status_locked": ch.get("status") == "published",
+        }
+
+    if ch.get("content") and req.content is not None and cleaned_content != ch.get("content"):
+        save_chapter_revision(ch, source="agent_polish", note="写稿 Agent 纯修稿 /polish 覆盖前自动快照")
+
+    was_published = ch.get("status") == "published"
+    downgraded_to_draft = False
+    if was_published:
+        effective_status = "published"
+    elif req.status in ("draft", "ready"):
+        if req.status == "ready" and qr["level"] != "green":
+            effective_status = "draft"
+            downgraded_to_draft = True
+        else:
+            effective_status = req.status
+    else:
+        effective_status = ch.get("status") or "draft"
+
+    patch: Dict[str, Any] = {
+        "title": next_title,
+        "content": cleaned_content,
+        "used_meme_terms": next_memes,
+        "quality_report": qr,
+        "status": effective_status,
+    }
+    if req.summary is not None:
+        patch["summary"] = req.summary.strip()
+    if req.emotion_score is not None:
+        patch["emotion_score"] = int(req.emotion_score)
+    if req.emotion_note is not None:
+        patch["emotion_note"] = req.emotion_note.strip()
+    if req.meme_density is not None:
+        patch["meme_density"] = req.meme_density
+
+    updated = update_chapter(chapter_id, patch) or ch
+    memory_job_id = ""
+    if not req.skip_ai_audit and has_llm_configured():
+        bid_cap, cid_cap, ch_no_cap = int(book["id"]), int(chapter_id), int(updated["chapter_no"])
+        mem_job = _enqueue_job(
+            bg,
+            "deepseek_memory_daemon",
+            f"第 {ch_no_cap} 章纯修稿安全语义审计中...",
+            lambda: run_post_submit_maintenance(book_id=bid_cap, chapter_id=cid_cap, force=True),
+        )
+        memory_job_id = mem_job["job_id"]
+
+    add_task_log(
+        "agent_polish",
+        "success",
+        f"[Server Agent /polish] 纯修稿《{book['title']}》第{updated['chapter_no']}章（{updated['word_count']}字｜质检{qr['score']}分｜状态:{effective_status}｜零状态回写）",
+    )
+    return {
+        "ok": True,
+        "polished": True,
+        "state_skipped": True,
+        "published_status_locked": was_published,
+        "downgraded_to_draft": downgraded_to_draft,
+        "chapter": updated,
+        "quality_report": qr,
+        "title_pattern_warnings": qr.get("title_pattern_warnings") or [],
         "memory_job_id": memory_job_id,
     }
 

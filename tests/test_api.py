@@ -2240,6 +2240,120 @@ def test_batch1_dual_track_living_prose_sfx_gate_title_dedup_pinned_memes_and_sk
     assert sub_free["downgraded_to_draft"] is False
 
 
+def test_batch2_markdown_gate_lint_rules_polish_published_lock_and_historical_audit(client: TestClient, monkeypatch):
+    from app import memory_daemon
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_b2_key", "publisher_api_key": "fnp_b2_key"})
+    writer_h = {"Authorization": "Bearer fnw_b2_key"}
+    pub_h = {"Authorization": "Bearer fnp_b2_key"}
+
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "二批安全门禁测试书",
+            "genre": "玄幻修仙",
+            "characters": [{"name": "赵无极", "role": "反派", "status": "dead", "realm_or_level": "合体中期"}],
+            "chapters": [
+                {"chapter_no": 1, "title": "旧章一"},
+                {"chapter_no": 2, "title": "最新章二"},
+            ],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+    ch1_id = bk["chapters"][0]["id"]
+    ch2_id = bk["chapters"][1]["id"]
+
+    clean_block = (
+        "暮色沉下来，院角那盏油灯的火苗晃了晃，映出石桌上冷透的茶盏。\n\n"
+        "顾青把半卷竹简压在砚台下，指节轻轻敲了两下木桌边缘。\n\n"
+        "走廊外传来极轻的靴底擦地声，门缝里透进一缕带松烟味的风。\n\n"
+        "“师兄，内门长老派人送来一封加急帖。”小徒弟推门进来把信放桌上。\n\n"
+    )
+    good_prose = (clean_block * 20) + "信纸背面赫然印着半枚带血的青铜印记！"
+
+    # 1. #6 Explicit Markdown artifact gate (NEVER silently stripped!)
+    md_prose = good_prose.replace("内门长老", "**化神大圆满**")
+    md_res = client.post(
+        f"/api/agent/submit-chapter/{ch1_id}",
+        headers=writer_h,
+        json={"content": md_prose, "status": "ready", "dry_run": True},
+    ).json()
+    assert md_res["would_pass_ready"] is False
+    assert len(md_res["quality_report"]["markdown_hits"]) >= 1
+    assert any("Markdown" in iss for iss in md_res["quality_report"]["issues"])
+
+    # Submit both ch1 & ch2 cleanly as ready
+    assert client.post(f"/api/agent/submit-chapter/{ch1_id}", headers=writer_h, json={"content": good_prose, "status": "ready"}).json()["chapter"]["status"] == "ready"
+    assert client.post(f"/api/agent/submit-chapter/{ch2_id}", headers=writer_h, json={"content": good_prose, "status": "ready"}).json()["chapter"]["status"] == "ready"
+
+    # 2. #6 /api/agent/lint-rules returns clichés, SFX patterns, tics & known characters
+    lr = client.get(f"/api/agent/lint-rules?book_id={bid}", headers=writer_h).json()
+    assert lr["ok"] is True
+    assert "忍俊不禁" in lr["ai_cliches"]
+    assert "只见" in lr["cross_chapter_tics"]
+    assert "standalone_line" in lr["onomatopoeia_patterns"]
+    assert "赵无极" in lr["known_character_names"]
+
+    # 3. #11 Mark ch1 as published -> submit-chapter returns 409 Conflict!
+    assert client.post(f"/api/chapters/{ch1_id}/mark-published", headers=pub_h, json={"published_url": "https://fanqie.test/1"}).status_code == 200
+    blocked_sub = client.post(
+        f"/api/agent/submit-chapter/{ch1_id}",
+        headers=writer_h,
+        json={"content": good_prose, "status": "ready"},
+    )
+    assert blocked_sub.status_code == 409
+
+    # 4. #10 + #11 PATCH /api/agent/chapters/{id}/polish updates archived text, skips state, & keeps published locked!
+    pol = client.patch(
+        f"/api/agent/chapters/{ch1_id}/polish",
+        headers=writer_h,
+        json={
+            "title": "旧章一精修版",
+            "content": good_prose,
+            "meme_density": "light",
+            "status": "draft",
+        },
+    ).json()
+    assert pol["ok"] is True
+    assert pol["state_skipped"] is True
+    assert pol["published_status_locked"] is True
+    assert pol["chapter"]["status"] == "published"
+    assert pol["chapter"]["title"] == "旧章一精修版"
+    assert pol["chapter"]["meme_density"] == "light"
+
+    # 5. #13 Historical chapter re-check in DeepSeek memory daemon suppresses time-travel dead/realm continuity false alarms!
+    captured_prompts = []
+    monkeypatch.setattr(memory_daemon, "has_llm_configured", lambda db_path=None: True)
+
+    def _fake_ds(sys_p, user_p, **kwargs):
+        captured_prompts.append((sys_p, user_p))
+        return {
+            "chapter_summary": "旧章精修",
+            "character_updates": [{"name": "赵无极", "role": "反派", "status": "active"}],
+            "audit": {
+                "status": "alert",
+                "continuity_issues": ["赵无极已死却在第1章出现（穿越误报）"],
+                "spoiler_risks": [],
+                "compliance_warnings": [],
+                "ooc_notes": [],
+            },
+        }
+
+    monkeypatch.setattr(memory_daemon, "_call_deepseek_json", _fake_ds)
+    hist_res = memory_daemon.run_post_submit_maintenance(bid, ch1_id, force=True)
+    assert hist_res["ok"] is True
+    assert hist_res["audit"]["historical_safe_mode"] is True
+    assert hist_res["audit"]["continuity_issues"] == []
+    assert hist_res["audit"]["status"] == "clean"
+    assert "历史旧章安全模式" in captured_prompts[0][0]
+    # Terminal character status was NOT reverted by historical re-check!
+    chars_now = {c["name"]: c for c in client.get(f"/api/books/{bid}", headers=admin_h).json()["characters"]}
+    assert chars_now["赵无极"]["status"] == "dead"
+
+
 
 
 

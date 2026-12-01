@@ -195,6 +195,15 @@ def run_post_submit_maintenance(
         content = str(ch["content"])
         ch_no = int(ch["chapter_no"])
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+        all_book_chs = list_chapters(book_id, db_path=db_path)
+        max_written_ch_no = max(
+            (int(c["chapter_no"]) for c in all_book_chs if str(c.get("content") or "").strip()),
+            default=ch_no,
+        )
+        # #13 Prevent time-travel false positives when re-submitting/polishing historical chapters (ch_no < max_written)
+        is_historical_recheck = ch_no < max_written_ch_no
+        if is_historical_recheck:
+            want_memory = False
         missing_comp = detect_missing_compressions(book_id, db_path=db_path) if want_compress else []
 
         if (not force) and ch.get("memory_synced_hash") == content_hash and not missing_comp:
@@ -213,23 +222,36 @@ def run_post_submit_maintenance(
         if (want_memory or want_audit) and (force or ch.get("memory_synced_hash") != content_hash):
             chars = list_characters(book_id, db_path=db_path)
             tl_unrevealed = [e for e in list_timeline_events(book_id, db_path=db_path) if not e.get("revealed")][-10:]
-            char_briefs = [
-                {
-                    "id": c["id"],
-                    "name": c["name"],
-                    "role": c["role"],
-                    "tier": c["tier"],
-                    "status": c["status"],
-                    "aliases": c["aliases"],
-                    "items_or_abilities": str(c.get("items_or_abilities") or "")[:300],
-                    "affinity": c.get("affinity", -1),
-                    "affinity_type": c.get("affinity_type", "romance"),
-                    "affinity_stage": c.get("affinity_stage", ""),
-                    "stats_json": c["stats_json"],
-                    "milestones": c["milestones"][-2:],
-                }
-                for c in chars[:max_char_briefs]
-            ]
+            if is_historical_recheck:
+                # Historical-safe mode: strip terminal death/jailed/retired & future realm from archive snapshot to prevent time-travel false alarms
+                char_briefs = [
+                    {
+                        "id": c["id"],
+                        "name": c["name"],
+                        "role": c["role"],
+                        "tier": c["tier"],
+                        "aliases": c["aliases"],
+                    }
+                    for c in chars[:max_char_briefs]
+                ]
+            else:
+                char_briefs = [
+                    {
+                        "id": c["id"],
+                        "name": c["name"],
+                        "role": c["role"],
+                        "tier": c["tier"],
+                        "status": c["status"],
+                        "aliases": c["aliases"],
+                        "items_or_abilities": str(c.get("items_or_abilities") or "")[:300],
+                        "affinity": c.get("affinity", -1),
+                        "affinity_type": c.get("affinity_type", "romance"),
+                        "affinity_stage": c.get("affinity_stage", ""),
+                        "stats_json": c["stats_json"],
+                        "milestones": c["milestones"][-2:],
+                    }
+                    for c in chars[:max_char_briefs]
+                ]
             tl_briefs = [
                 {"chapter_no": e["chapter_no"], "reader_known": e["reader_known"][:60], "author_truth": e["author_truth"][:100]}
                 for e in tl_unrevealed
@@ -241,6 +263,12 @@ def run_post_submit_maintenance(
                 "【有打斗战力轨（combat）重点审计】检查是否出现跨大境界零代价轻松秒杀多名强敌、单方面无脑碾压清屏、战斗缺乏紧迫感，或主角因金手指自大张扬装逼 OOC（命中写入 ooc_notes 或 continuity_issues）。"
                 if combat_mode == "combat"
                 else "【无打斗智斗轨（non_combat）重点审计】检查是否出现金手指一键躺赢无博弈、反派强行降智送脸，或主角因金手指张扬自傲 OOC（命中写入 ooc_notes）。"
+            )
+            hist_audit_hint = (
+                f"\n【⚠️ 历史旧章安全模式（第{ch_no}章 < 当前最新第{max_written_ch_no}章）】"
+                "本章属于早期历史章润色重提！严禁拿后期才发生的角色死亡/入狱/退场/境界突破去倒查本章，continuity_issues 必须返回空数组 []，character_updates 返回空数组 []；仅做合规、剧透与人设文风检查。"
+                if is_historical_recheck
+                else ""
             )
             sys_p = (
                 "你是番茄长篇网文的后端「记忆管家 + 质检总编」。请通读本章正文并对照既有档案，输出严格 JSON：\n"
@@ -267,6 +295,7 @@ def run_post_submit_maintenance(
                 "【亲密度/关系值铁律】1) 严禁给「主角/男主」本人输出 affinity_delta / affinity_stage（恒填 0 与空字符串）；"
                 "2) 对于档案中 affinity == -1（未开启追踪）的普通配角或反派，默认保持 affinity_delta: 0 与空 affinity_stage，不自动新开亲密度条；仅对已有亲密度（affinity >= 0）或明确标注为女主/核心羁绊的角色才输出关系增减。\n"
                 + track_audit_hint
+                + hist_audit_hint
             )
             user_p = (
                 f"【书名】《{book['title']}》第{ch_no}章《{ch['title']}》\n"
@@ -284,7 +313,9 @@ def run_post_submit_maintenance(
             raw_audit = res.get("audit") if isinstance(res.get("audit"), dict) else {}
             audit_result = {
                 "status": str(raw_audit.get("status") or "clean"),
-                "continuity_issues": [str(x)[:160] for x in (raw_audit.get("continuity_issues") or []) if str(x).strip()][:6],
+                "historical_safe_mode": bool(is_historical_recheck),
+                # Deterministically drop terminal-state continuity alarms on historical re-checks (#13)
+                "continuity_issues": [] if is_historical_recheck else [str(x)[:160] for x in (raw_audit.get("continuity_issues") or []) if str(x).strip()][:6],
                 "spoiler_risks": [str(x)[:160] for x in (raw_audit.get("spoiler_risks") or []) if str(x).strip()][:4],
                 "compliance_warnings": [str(x)[:160] for x in (raw_audit.get("compliance_warnings") or []) if str(x).strip()][:4],
                 "ooc_notes": [str(x)[:160] for x in (raw_audit.get("ooc_notes") or []) if str(x).strip()][:4],
