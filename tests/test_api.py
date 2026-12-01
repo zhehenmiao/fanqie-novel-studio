@@ -987,7 +987,8 @@ def test_skill_2_0_global_rules_and_existing_book_rebind(client: TestClient, mon
     )
     assert client.delete("/api/skills/custom_temp_1", headers=admin_h).status_code == 200
     up = client.post("/api/skills/upgrade-defaults", headers=admin_h)
-    assert up.status_code == 200 and up.json()["count"] >= 10
+    assert up.status_code == 200 and up.json()["count"] >= 13
+    assert any(it["id"] == "fanqie_campus_harem" for it in up.json()["items"])
 
 
 def test_book_lifecycle_status_writing_paused_completed_dropped(client: TestClient, monkeypatch):
@@ -2108,9 +2109,9 @@ def test_batch1_dual_track_living_prose_sfx_gate_title_dedup_pinned_memes_and_sk
     assert "轨 B：无打斗战力系统" in pack_nc["skill_rules"]
     assert "轨 A：有打斗战力系统" not in pack_nc["skill_rules"]
 
-    # Verify all 12 Skill presets carry soft meme_density rule & specific Appendix 2 fixes
+    # Verify all 13 Skill presets carry soft meme_density rule & specific Appendix 2 fixes
     skills = {s["id"]: s for s in client.get("/api/skills", headers=admin_h).json()["items"]}
-    assert len(skills) == 12
+    assert len(skills) == 13
     for sid, sk in skills.items():
         assert "meme_density" in sk["rules_markdown"], f"{sid} missing soft meme_density guidance"
     assert "满好感（86–100）防挂件化铁律" in skills["fanqie_harem_tease"]["rules_markdown"]
