@@ -2553,6 +2553,83 @@ def test_global_rules_one_click_reset_and_nonblocking_style_radar(client: TestCl
     assert "齐齐" in lr["style_radar_group_words"]
 
 
+def test_legacy_volume_title_backfill_and_word_bounds_single_source_of_truth(client: TestClient):
+    import io as _io
+    import zipfile as _zipfile
+    from app import db as db_mod
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_sync_bounds_key"})
+    writer_h = {"Authorization": "Bearer fnw_sync_bounds_key"}
+
+    # 1. Create book with custom min_words_per_chapter=2200 while target=2300
+    created = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "《老书卷纲兜底与字数同源测试》",
+            "mode": "serial",
+            "genre": "玄幻修仙",
+            "target_words_per_chapter": 2300,
+            "min_words_per_chapter": 2200,
+            "max_words_per_chapter": 2500,
+            "volumes": [
+                {"volume_no": 1, "title": "第一卷 我教徒弟劈柴（第1~10章）"},
+                {"volume_no": 2, "title": "第二卷 公费旅游（第11~28章）"},
+            ],
+            "chapters": [
+                {"chapter_no": 1, "volume_no": 1, "title": "起手第一章", "outline": "开局"},
+                {"chapter_no": 15, "volume_no": 1, "title": "第十五章已到第二卷", "outline": "进二卷但误标1"},
+            ],
+        },
+    ).json()
+    bid = created["book"]["id"]
+
+    # Simulate legacy DB rows having start_chapter=0, end_chapter=0 and rerun init_db migration
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE volumes SET start_chapter = 0, end_chapter = 0 WHERE book_id = ?", (bid,))
+    db_mod.init_db()
+    vols = {v["volume_no"]: v for v in client.get(f"/api/books/{bid}", headers=admin_h).json()["volumes"]}
+    assert (vols[1]["start_chapter"], vols[1]["end_chapter"]) == (1, 10)
+    assert (vols[2]["start_chapter"], vols[2]["end_chapter"]) == (11, 28)
+
+    # Write content to ch1 & ch15 (both stored with DB volume_no=1) and confirm volumes-zip splits into 2 volumes!
+    ch_by_no = {c["chapter_no"]: c for c in created["chapters"]}
+    db_mod.update_chapter(ch_by_no[1]["id"], {"content": "第一章正文。" * 450, "status": "ready"})
+    db_mod.update_chapter(ch_by_no[15]["id"], {"content": "第十五章正文。" * 450, "status": "ready"})
+    zresp = client.get(f"/api/books/{bid}/export/volumes-zip", headers=admin_h)
+    assert zresp.status_code == 200
+    with _zipfile.ZipFile(_io.BytesIO(zresp.content)) as zf:
+        names = sorted(zf.namelist())
+        assert len(names) == 2
+        assert any("第01卷" in n for n in names) and any("第02卷" in n for n in names)
+        assert "第十五章正文" in zf.read(next(n for n in names if "第02卷" in n)).decode("utf-8")
+
+    # 2. Verify lint-rules, writing-pack, and submit-chapter agree on min=2200!
+    lr = client.get(f"/api/agent/lint-rules?book_id={bid}", headers=writer_h).json()
+    assert lr["word_bounds"] == {"min": 2200, "max": 2500, "target": 2300}
+    wp = client.get(f"/api/agent/writing-pack/{ch_by_no[1]['id']}", headers=writer_h).json()
+    assert wp["word_bounds"] == {"min": 2200, "max": 2500, "target": 2300}
+    short_2150 = ("阿" * 43 + "。\n\n") * 50  # 2200 chars including punctuation? Wait check length < 2200 and >= 2100
+    short_text = ("林姓掌柜在帐房翻了二十遍旧账本，手指点着第三页缺角处。\n\n" * 80)
+    # Trim cleanly to ~2150 non-whitespace chars
+    compact = "".join(short_text.split())
+    assert len(compact) > 2150
+    sample_2140 = "\n\n".join(
+        f"{'林陈苏周'[i % 4]}姓掌柜翻着第{i + 1}页账本，算盘珠子噼啪响着记下这笔实数，夜雨打在瓦楞上。"
+        for i in range(52)
+    ) + "\n\n「这账你认还是不认？」"
+    sub = client.post(
+        f"/api/agent/submit-chapter/{ch_by_no[1]['id']}",
+        headers=writer_h,
+        json={"title": "起手第一章", "content": sample_2140, "dry_run": True},
+    ).json()
+    assert sub["quality_report"]["word_bounds"]["min"] == 2200
+    assert any("2200" in iss for iss in sub["quality_report"]["issues"])
+
+
+
 
 
 

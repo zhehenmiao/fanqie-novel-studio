@@ -126,6 +126,7 @@ from app.writer import (
     apply_state_diff_to_db,
     build_chapter_writing_prompts,
     check_title_pattern_warnings,
+    compute_book_word_bounds,
     deconstruct_reference_to_skill,
     deep_review_chapter,
     detect_markdown_artifacts,
@@ -1787,6 +1788,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "memory_stats": prompts.get("memory_stats") or {},
         "pacing_alerts": pacing["pacing_alerts"],
         "ecg_stats": pacing.get("ecg_stats") or {},
+        "word_bounds": compute_book_word_bounds(book),
         "overdue_foreshadows": pacing["overdue_foreshadows"],
         "upcoming_foreshadows": pacing.get("upcoming_foreshadows") or [],
         "dormant_foreshadows": pacing.get("dormant_foreshadows") or [],
@@ -1807,17 +1809,11 @@ def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
     """#6 Return authoritative backend lint rules + book-specific recent 3-chapter tic counts for 100% local/remote sync."""
     recent_tic_counts: Dict[str, int] = {}
     known_character_names: List[str] = []
-    word_bounds: Dict[str, int] = {"min": 2100, "max": 2450, "target": 2300}
+    word_bounds: Dict[str, int] = compute_book_word_bounds(None)
     if book_id:
         book = get_book(book_id)
         if book:
-            mode_id = str(book.get("mode") or "serial")
-            target_w = int(book.get("target_words_per_chapter") or (2800 if mode_id == "short_story" else 2300))
-            cmin = int(book.get("min_words_per_chapter") or 0)
-            cmax = int(book.get("max_words_per_chapter") or 0)
-            min_w = cmin if cmin > 0 else max(1500, target_w - (300 if mode_id == "short_story" else 200))
-            max_w = cmax if cmax > 0 else (target_w + (600 if mode_id == "short_story" else 150))
-            word_bounds = {"min": min_w, "max": max_w, "target": target_w}
+            word_bounds = compute_book_word_bounds(book)
             known_character_names = [c["name"] for c in list_characters(book_id)]
             recent_written = [c for c in list_chapters(book_id) if str(c.get("content") or "").strip()][-3:]
             for tic in CROSS_CHAPTER_TICS:
@@ -2392,20 +2388,35 @@ def export_book_txt(book_id: int, volume_no: Optional[int] = Query(default=None)
 
 @app.get("/api/books/{book_id}/export/volumes-zip", dependencies=[Depends(verify_read_auth)])
 def export_book_volumes_zip(book_id: int):
-    """#16 Clean per-volume TXT ZIP export (strips any <!-- META --> headers, preserves mobile spacing)."""
+    """#16 Clean per-volume TXT ZIP export (strips any <!-- META --> headers, resolves volume ranges for legacy books)."""
     book = get_book(book_id)
     if not book:
         raise HTTPException(status_code=404, detail="未找到该书")
     chapters = [c for c in list_chapters(book_id) if c.get("content")]
+    vols = list_volumes(book_id)
+    vols_meta = {int(v["volume_no"]): v.get("title") or f"第{v['volume_no']}卷" for v in vols}
+    vol_ranges = [
+        (int(v["volume_no"]), int(v.get("start_chapter") or 0), int(v.get("end_chapter") or 0))
+        for v in vols
+        if int(v.get("start_chapter") or 0) > 0 and int(v.get("end_chapter") or 0) >= int(v.get("start_chapter") or 0)
+    ]
     vol_map: Dict[int, List[Dict[str, Any]]] = {}
     for c in chapters:
-        vol_map.setdefault(int(c.get("volume_no") or 1), []).append(c)
-    vols_meta = {int(v["volume_no"]): v.get("title") or f"第{v['volume_no']}卷" for v in list_volumes(book_id)}
+        ch_no = int(c.get("chapter_no") or 1)
+        resolved_vno = 0
+        for vno_r, s_ch, e_ch in vol_ranges:
+            if s_ch <= ch_no <= e_ch:
+                resolved_vno = vno_r
+                break
+        if resolved_vno <= 0:
+            resolved_vno = int(c.get("volume_no") or 1)
+        vol_map.setdefault(resolved_vno, []).append(c)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for vno in sorted(vol_map.keys()):
             vtitle = vols_meta.get(vno) or str(vol_map[vno][0].get("volume_title") or f"第{vno}卷")
-            safe_vt = "".join(ch for ch in vtitle if ch not in r'\/:*?"<>|')[:24]
+            clean_vt = re.sub(r"[（(\[【]\s*(?:第\s*)?\d+\s*[~\-～—–至到]+\s*(?:第\s*)?\d+\s*章?\s*[）)\]】]", "", vtitle).strip() or vtitle
+            safe_vt = "".join(ch for ch in clean_vt if ch not in r'\/:*?"<>|')[:24].rstrip("（([【 _-")
             vlines = [f"《{book['title']}》第{vno}卷 {vtitle}", "", "=" * 40, ""]
             for c in sorted(vol_map[vno], key=lambda x: int(x["chapter_no"])):
                 body = re.sub(r"^<!--\s*META\s*\{[\s\S]*?\}\s*-->\s*", "", str(c["content"] or "")).strip()

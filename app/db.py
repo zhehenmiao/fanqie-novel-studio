@@ -403,6 +403,20 @@ def init_db(db_path: Optional[str] = None) -> None:
         if "end_chapter" not in vol_cols:
             conn.execute("ALTER TABLE volumes ADD COLUMN end_chapter INTEGER NOT NULL DEFAULT 0")
 
+        # Backfill missing volume chapter bounds from volume title like "第一卷 ...（第1~10章）"
+        for vr in conn.execute(
+            "SELECT id, title, start_chapter, end_chapter FROM volumes WHERE start_chapter <= 0 OR end_chapter <= 0"
+        ).fetchall():
+            ps, pe = parse_volume_chapter_range_from_title(vr["title"] or "")
+            if ps > 0 and pe >= ps:
+                ns = int(vr["start_chapter"] or 0) or ps
+                ne = int(vr["end_chapter"] or 0) or pe
+                if ne >= ns:
+                    conn.execute(
+                        "UPDATE volumes SET start_chapter = ?, end_chapter = ? WHERE id = ?",
+                        (ns, ne, int(vr["id"])),
+                    )
+
         # Seed default Fanqie Skill presets if not present
         ts = now_iso()
         for preset in DEFAULT_SKILL_PRESETS:
@@ -1713,19 +1727,53 @@ def delete_faction(faction_id: int, db_path: Optional[str] = None) -> bool:
 # ---------- Volumes (Volume-Level Arc Planner) CRUD ----------
 
 
+def parse_volume_chapter_range_from_title(title: str) -> Tuple[int, int]:
+    """Parse (start_chapter, end_chapter) from titles like '第一卷 ...（第1~10章）' or '(11-28章)'."""
+    s = str(title or "")
+    m = re.search(
+        r"(?:[（(\[【]\s*)?(?:第\s*)?(\d{1,5})\s*(?:章\s*)?[~\-～—–至到]+\s*(?:第\s*)?(\d{1,5})\s*章(?:\s*[）)\]】])?",
+        s,
+    )
+    if not m:
+        m = re.search(
+            r"[（(\[【]\s*(?:第\s*)?(\d{1,5})\s*[~\-～—–至到]+\s*(?:第\s*)?(\d{1,5})\s*[）)\]】]",
+            s,
+        )
+    if not m:
+        return 0, 0
+    a, b = int(m.group(1)), int(m.group(2))
+    if 1 <= a <= b:
+        return a, b
+    return 0, 0
+
+
 def list_volumes(book_id: int, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
     with get_conn(db_path) as conn:
         rows = conn.execute(
             "SELECT * FROM volumes WHERE book_id = ? ORDER BY volume_no ASC, id ASC",
             (book_id,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            if int(d.get("start_chapter") or 0) <= 0 or int(d.get("end_chapter") or 0) <= 0:
+                ps, pe = parse_volume_chapter_range_from_title(str(d.get("title") or ""))
+                if ps > 0 and pe >= ps:
+                    d["start_chapter"] = int(d.get("start_chapter") or 0) or ps
+                    d["end_chapter"] = int(d.get("end_chapter") or 0) or pe
+            out.append(d)
+        return out
 
 
 def upsert_volume(book_id: int, data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     vol_no = max(1, int(data.get("volume_no", 1)))
     start_ch = max(0, int(data.get("start_chapter") or 0))
     end_ch = max(0, int(data.get("end_chapter") or 0))
+    if start_ch <= 0 or end_ch <= 0:
+        ps, pe = parse_volume_chapter_range_from_title(str(data.get("title") or ""))
+        if ps > 0 and pe >= ps:
+            start_ch = start_ch or ps
+            end_ch = end_ch or pe
     ts = now_iso()
     with get_conn(db_path) as conn:
         existing = conn.execute(

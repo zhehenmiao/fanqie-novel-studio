@@ -539,6 +539,25 @@ def detect_style_radar(content: str) -> List[str]:
     return tips
 
 
+def compute_book_word_bounds(book: Optional[Dict[str, Any]]) -> Dict[str, int]:
+    """Single source of truth for per-book min/max/target word bounds across lint-rules, submit, polish & writing-pack."""
+    b = book or {}
+    mode_id = str(b.get("mode") or "serial")
+    mode_cfg = MODE_MAP.get(mode_id, MODE_MAP["serial"])
+    target_w = int(b.get("target_words_per_chapter") or mode_cfg["target_words"])
+    custom_min = int(b.get("min_words_per_chapter") or 0)
+    custom_max = int(b.get("max_words_per_chapter") or 0)
+    if mode_id == "short_story":
+        min_w = custom_min if custom_min > 0 else max(1500, target_w - 300)
+        max_w = custom_max if custom_max > 0 else (target_w + 600)
+    else:
+        min_w = custom_min if custom_min > 0 else max(1500, target_w - 200)
+        max_w = custom_max if custom_max > 0 else (target_w + 150)
+    if max_w < min_w:
+        max_w = min_w + 200
+    return {"min": min_w, "max": max_w, "target": target_w}
+
+
 def evaluate_chapter_quality(
     chapter: Dict[str, Any],
     book: Dict[str, Any],
@@ -550,17 +569,8 @@ def evaluate_chapter_quality(
     content = str(chapter.get("content") or "").strip()
     md_source = str(raw_content if raw_content is not None else content).strip()
     wc = count_chinese_words(content)
-    mode_id = str(book.get("mode") or "serial")
-    mode_cfg = MODE_MAP.get(mode_id, MODE_MAP["serial"])
-    target_w = int(book.get("target_words_per_chapter") or mode_cfg["target_words"])
-    custom_min = int(book.get("min_words_per_chapter") or 0)
-    custom_max = int(book.get("max_words_per_chapter") or 0)
-    if mode_id == "short_story":
-        min_w = custom_min if custom_min > 0 else max(1500, target_w - 300)
-        max_w = custom_max if custom_max > 0 else (target_w + 600)
-    else:
-        min_w = custom_min if custom_min > 0 else max(1500, target_w - 200)
-        max_w = custom_max if custom_max > 0 else (target_w + 150)
+    bounds = compute_book_word_bounds(book)
+    min_w, max_w, target_w = bounds["min"], bounds["max"], bounds["target"]
 
     issues: List[str] = []
     score = 100
