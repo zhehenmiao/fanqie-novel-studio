@@ -2630,6 +2630,46 @@ def test_legacy_volume_title_backfill_and_word_bounds_single_source_of_truth(cli
     assert any("2200" in iss for iss in sub["quality_report"]["issues"])
 
 
+def test_studio_ai_meme_library_ui_and_legacy_cleanup(client: TestClient, monkeypatch):
+    from app import main
+
+    html = client.get("/").text
+    assert "📚AI梗库" in html
+    assert "🔄 清空重学" in html
+    assert "clearStudioMemeNote" in html
+    assert "saveStudioMemeNote" in html
+    assert "cfgMemeCuratedOnly" not in html
+    assert "bmCooldown" not in html
+    assert "addPlannedMemeTerms" not in html
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    monkeypatch.setattr(
+        main,
+        "fetch_pinned_memes_for_agent",
+        lambda **kwargs: {
+            "ok": True,
+            "source": "meme-kb",
+            "pinned_only": True,
+            "total": 1,
+            "items": [{"id": 2379, "term": "灭建国", "study_note": "姓氏+建国造名调侃"}],
+        },
+    )
+    cleared_calls = []
+    monkeypatch.setattr(
+        main,
+        "update_meme_study_note_via_bridge",
+        lambda meme_id, study_note: cleared_calls.append((meme_id, study_note)) or {"ok": True, "item": {"id": meme_id, "study_note": study_note}},
+    )
+    # Also verify main route handler delegates cleanly for Admin token with limit=200
+    r_list = client.get("/api/agent/memes?pinned_only=true&limit=200", headers=admin_h)
+    assert r_list.status_code == 200 and r_list.json()["items"][0]["id"] == 2379
+    r_clr = client.patch("/api/agent/memes/2379/study-note", headers=admin_h, json={"study_note": ""})
+    assert r_clr.status_code == 200
+    assert len(cleared_calls) == 1 and cleared_calls[0] == (2379, "")
+
+
+
 
 
 

@@ -539,7 +539,7 @@ def fetch_pinned_memes_for_agent(
     """Lightweight read-only endpoint helper for Writing Agents to study author-pinned memes & study_notes."""
     cfg = get_runtime_meme_kb_config(db_path=db_path)
     last_used_map = get_book_meme_last_used_chapters(book_id, db_path=db_path) if book_id else {}
-    lim = max(1, min(100, int(limit or 50)))
+    lim = max(1, min(200, int(limit or 50)))
     raw_items: List[Dict[str, Any]] = []
     source = "fallback"
 

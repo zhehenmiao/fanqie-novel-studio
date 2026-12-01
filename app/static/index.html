@@ -481,7 +481,7 @@
   <header class="topbar">
     <div class="brand">
       <span>🍅 番茄 AI 网文创作工作台</span>
-      <span class="brand-badge">联动 meme-kb 热梗中台</span>
+      <span class="brand-badge">双轨智斗 · 四层防吃书记忆</span>
       <select id="bookSelector" onchange="selectBook(this.value)" style="min-width:210px;font-weight:700"></select>
     </div>
     <div class="top-actions">
@@ -501,8 +501,8 @@
       <div style="font-size:44px;margin-bottom:10px">🍅📚</div>
       <h1 style="font-size:22px;margin-bottom:10px">欢迎来到番茄 AI 网文创作工作台</h1>
       <p style="font-size:14px;color:var(--muted);line-height:1.75;margin-bottom:22px">
-        专为番茄小说长篇连载与短故事打造的独立创作 IDE：内置黄金三章 Skill 规则、防吃书长程记忆（设定圣经 + 人物卡 + 伏笔账本 + 章后状态回写）、
-        实时联动你现有的 <strong>meme-kb 热梗库</strong> 控浓度融梗，并提供 40+ 网文去 AI 味质检门禁与发布 Agent 队列。
+        专为番茄小说长篇连载与短故事打造的独立创作 IDE：内置双轨智斗 Skill 2.0 体系、四层防吃书漏斗记忆（设定圣经 + 三层人物 + 伏笔 ID 账本 + 双时间线），
+        配套 <strong>AI 置顶梗库</strong> 跨会话复用与软浓度调节，并提供去 AI 味、拟声词/Markdown 硬门禁与发布 Agent 队列。
       </p>
       <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
         <button class="btn-primary" style="padding:11px 22px;font-size:14px" onclick="openModal('wizardModal')">✨ 输入一句话脑洞，AI 一键立项开书</button>
@@ -594,7 +594,7 @@
           <input type="text" id="edTitle" placeholder="章节标题（不含第X章前缀）" style="flex:1;font-weight:700;font-size:14px" />
           <input type="text" id="edExtra" placeholder="本轮写作补充要求（可选，例如：加强反派打脸节奏）" style="flex:1" />
         </div>
-        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:5px">🎭 本章冲突场景（决定从 meme-kb 拉取哪类热梗）：</div>
+        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:5px">🎭 本章冲突/情绪场景标签（最多 3 个，用于节拍与情绪分类）：</div>
         <div id="edSceneBar" class="scene-bar"></div>
         <div class="form-row" style="margin-bottom:4px">
           <div class="form-group" style="margin-bottom:4px;flex:1.6">
@@ -609,7 +609,7 @@
       </div>
 
       <div class="toolbar">
-        <button class="btn-primary" id="writeChBtn" onclick="triggerWriteChapter()">✨ 记忆+融梗写本章</button>
+        <button class="btn-primary" id="writeChBtn" onclick="triggerWriteChapter()">✨ AI 记忆写本章</button>
         <button id="reviewBtn" onclick="triggerDeepReview()">🛡️ 三守卫审稿</button>
         <button id="polishBtn" onclick="triggerRevise('polish')">🪄 去 AI 味精修</button>
         <button id="expandBtn" onclick="triggerRevise('expand')">📈 细节扩写</button>
@@ -627,7 +627,7 @@
       <div id="edDeepReviewBox" style="display:none;margin:8px 14px 0;padding:10px 12px;border-radius:10px;background:var(--indigo-soft);border:1px solid #C8DAFF;font-size:12px;line-height:1.6"></div>
       <div id="edMemesUsedBar" style="display:none;padding:8px 16px 0"></div>
 
-      <textarea id="edContent" class="prose-area" placeholder="点击上方「✨ 记忆+融梗写本章」由 AI 自动按番茄手机端排版生成正文，或直接在此创作..." oninput="updateLiveWordCount()"></textarea>
+      <textarea id="edContent" class="prose-area" placeholder="点击上方「✨ AI 记忆写本章」由 AI 自动按番茄手机端排版生成正文，或直接在此创作..." oninput="updateLiveWordCount()"></textarea>
 
       <div style="padding:10px 16px;border-top:1px solid var(--border);background:var(--surface-soft);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px;color:var(--muted)">
         <div id="edSummaryText" style="flex:1;min-width:200px">本章摘要：暂无（写完后自动生成并用于防吃书记忆）</div>
@@ -635,10 +635,10 @@
       </div>
     </section>
 
-    <!-- RIGHT COLUMN: Meme Bridge + World/Volumes/Factions + Character Cards + Foreshadow Ledger + Dual Timeline -->
+    <!-- RIGHT COLUMN: AI Learned Pinned Memes + World/Volumes/Factions + Character Cards + Foreshadow Ledger + Dual Timeline -->
     <aside class="panel col-right">
       <div class="rtabs">
-        <div class="rtab active" id="rtab-memes" onclick="switchRightTab('memes')">🔥热梗</div>
+        <div class="rtab active" id="rtab-memes" onclick="switchRightTab('memes')">📚AI梗库</div>
         <div class="rtab" id="rtab-world" onclick="switchRightTab('world')">🗺️卷纲(<span id="worldCount">0</span>)</div>
         <div class="rtab" id="rtab-chars" onclick="switchRightTab('chars')">👤人物(<span id="charCount">0</span>)</div>
         <div class="rtab" id="rtab-fs" onclick="switchRightTab('fs')">🧵伏笔(<span id="fsCount">0</span>)</div>
@@ -646,15 +646,19 @@
         <div class="rtab" id="rtab-mem" onclick="switchRightTab('mem')">🧠记忆(<span id="memSumCount">0</span>)</div>
       </div>
 
-      <!-- Tab 1: Live Meme Pool from meme-kb -->
+      <!-- Tab 1: AI-Learned Pinned Memes Library -->
       <div class="rpane active" id="rpane-memes">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px">
-          <span id="memeBridgeStatus" style="font-size:11px;color:var(--muted)">正在连接 meme-kb...</span>
-          <button class="btn-sm" onclick="loadMemePreview()">🔄 换一批</button>
+          <span id="memeBridgeStatus" style="font-size:11px;color:var(--muted)">正在加载 AI 置顶梗库...</span>
+          <button class="btn-sm" onclick="loadMemePreview()">🔄 刷新</button>
         </div>
         <div style="display:flex;gap:6px;margin-bottom:10px">
-          <input type="text" id="memeSearchQ" placeholder="按关键词搜 meme-kb（如 职场/修仙）" style="flex:1;padding:5px 8px;font-size:12px" onkeydown="if(event.key==='Enter') loadMemePreview()" />
-          <button class="btn-sm" onclick="loadMemePreview()">搜</button>
+          <select id="memeLearnFilter" onchange="renderLearnedMemesList()" style="padding:4px 6px;font-size:11px">
+            <option value="all">全部置顶</option>
+            <option value="learned">✅ 已吃透</option>
+            <option value="pending">⏳ 待学习</option>
+          </select>
+          <input type="text" id="memeSearchQ" placeholder="搜梗名或 AI 笔记..." style="flex:1;padding:5px 8px;font-size:12px" oninput="renderLearnedMemesList()" onkeydown="if(event.key==='Enter') renderLearnedMemesList()" />
         </div>
         <div id="memePreviewList"></div>
       </div>
@@ -747,7 +751,7 @@
           <select id="wizMode"></select>
         </div>
         <div class="form-group">
-          <label>主力题材（自动映射 meme-kb 梗库）</label>
+          <label>主力题材（自动匹配 Skill 2.0 与写作轨道）</label>
           <select id="wizGenre"></select>
         </div>
       </div>
@@ -757,7 +761,7 @@
           <select id="wizSkill"></select>
         </div>
         <div class="form-group">
-          <label>热梗融合浓度</label>
+          <label>全书总梗浓度（软浓度基调）</label>
           <select id="wizIntensity"></select>
         </div>
       </div>
@@ -846,10 +850,6 @@
             <div class="form-group">
               <label>全书总梗浓度（软浓度基调）</label>
               <select id="bmIntensity"></select>
-            </div>
-            <div class="form-group">
-              <label>全书热梗冷却参考（章）</label>
-              <input type="number" id="bmCooldown" min="0" max="100" value="15" />
             </div>
             <div class="form-group">
               <label>单章目标字数</label>
@@ -1191,16 +1191,12 @@
       </div>
 
       <div style="background:var(--tomato-soft);border:1px solid #FFD2C6;border-radius:12px;padding:12px;margin-bottom:12px">
-        <div style="font-size:12px;font-weight:800;color:var(--tomato-dark);margin-bottom:8px">🔥 联动现有 meme-kb 热梗中台</div>
+        <div style="font-size:12px;font-weight:800;color:var(--tomato-dark);margin-bottom:8px">📚 联动 meme-kb 置顶 AI 梗库</div>
         <div class="form-row">
           <div class="form-group" style="margin-bottom:6px"><label>meme-kb 地址</label><input type="text" id="cfgMemeUrl" placeholder="https://meme.cgzhm.top" /></div>
           <div class="form-group" style="margin-bottom:6px"><label>meme-kb API Key <span id="cfgMemeHint"></span></label><input type="password" id="cfgMemeKey" placeholder="留空保持不变" /></div>
         </div>
-        <label style="display:flex;align-items:center;gap:8px;margin:6px 0 8px;padding:7px 9px;border-radius:8px;background:#fff;border:1px solid #FFD2C6;cursor:pointer;font-size:12px">
-          <input type="checkbox" id="cfgMemeCuratedOnly" style="width:auto" />
-          <span><strong>👑 仅用我在 meme-kb 亲手「📌 置顶」的精选神梗</strong>（开启后彻底隔离冷门小众梗，只抽你亲挑的白名单）</span>
-        </label>
-        <button type="button" class="btn-sm" onclick="testMemeKb()">🔌 测试 meme-kb 热梗连通</button>
+        <button type="button" class="btn-sm" onclick="testMemeKb()">🔌 测试 meme-kb 连通</button>
       </div>
 
       <div class="form-row">
@@ -1318,6 +1314,8 @@
       book: null,
       volumes: [],
       factions: [],
+      pinnedMemes: [],
+      pinnedMemeSource: 'fallback',
       characters: [],
       foreshadows: [],
       timeline_events: [],
@@ -1617,7 +1615,6 @@
       if (state.activeScenes.has(sc)) state.activeScenes.delete(sc);
       else state.activeScenes.add(sc);
       renderSceneBar();
-      loadMemePreview();
     }
 
     function updateLiveWordCount() {
@@ -1742,103 +1739,28 @@
 
     function renderUsedMemes(ch) {
       const box = document.getElementById('edMemesUsedBar');
-      const planned = (ch && ch.planned_meme_terms) || [];
       const terms = (ch && ch.used_meme_terms) || [];
       box.style.display = 'flex';
       box.style.flexDirection = 'column';
       box.style.gap = '6px';
 
-      const plannedHtml = planned.length
-        ? planned.map((t, idx) => `
-            <span class="meme-chip" style="background:#EEF2FF;color:#3730A3;border-color:#C7D2FE">
-              <span class="meme-chip-text" onclick="editPlannedMeme(${idx})" title="点击修改指定梗">${esc(t)}</span>
-              <button type="button" class="meme-chip-del" style="color:#3730A3" onclick="removePlannedMeme(${idx})" title="取消指定">×</button>
-            </span>`).join('')
-        : '<span style="font-size:11px;color:var(--muted);margin-right:4px">未指定（写稿时按题材自动精选，宁缺毋滥）</span>';
-
       const usedHtml = terms.length
         ? terms.map((t, idx) => `
             <span class="meme-chip">
-              <span class="meme-chip-text" onclick="editUsedMeme(${idx})" title="点击修改该热梗词">${esc(t)}</span>
+              <span class="meme-chip-text" onclick="editUsedMeme(${idx})" title="点击修改该梗词">${esc(t)}</span>
               <button type="button" class="meme-chip-del" onclick="removeUsedMeme(${idx})" title="从本章移除">×</button>
             </span>`).join('')
-        : '<span style="font-size:11px;color:var(--muted);margin-right:4px">暂无</span>';
+        : '<span style="font-size:11px;color:var(--muted);margin-right:4px">暂无（以剧情自然幽默为主，无硬性用梗指标）</span>';
 
       box.innerHTML =
         `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px">
-          <span style="font-size:11px;font-weight:700;color:#3730A3;margin-right:2px">🎯 本章写前指定梗（挑 0~2 个，指定后只用这几个）：</span>
-          ${plannedHtml}
-          <span class="meme-inline-add">
-            <input type="text" id="newPlannedMemeInput" placeholder="输入梗词回车指定..." onkeydown="if(event.key==='Enter'){event.preventDefault();addPlannedMemeFromInput();}" />
-            <button type="button" class="btn-sm" style="padding:2px 8px;font-size:11px" onclick="addPlannedMemeFromInput()">🎯 指定</button>
-          </span>
-        </div>` +
-        `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px">
-          <span style="font-size:11px;font-weight:700;color:var(--muted);margin-right:2px">🔥 本章实际融入（点词可改 / ×删除）：</span>
+          <span style="font-size:11px;font-weight:700;color:var(--muted);margin-right:2px">🔥 本章已记入用梗（点词可改 / ×移除）：</span>
           ${usedHtml}
           <span class="meme-inline-add">
-            <input type="text" id="newUsedMemeInput" placeholder="补充已用梗..." onkeydown="if(event.key==='Enter'){event.preventDefault();addUsedMemeFromInput();}" />
+            <input type="text" id="newUsedMemeInput" placeholder="补充记录已用梗..." onkeydown="if(event.key==='Enter'){event.preventDefault();addUsedMemeFromInput();}" />
             <button type="button" class="btn-sm" style="padding:2px 8px;font-size:11px" onclick="addUsedMemeFromInput()">＋ 记录</button>
           </span>
         </div>`;
-    }
-
-    async function persistPlannedMemes(nextTerms, toastMsg) {
-      if (!state.activeChapterId) return;
-      const cleaned = [];
-      const seen = new Set();
-      for (const raw of (nextTerms || [])) {
-        const s = String(raw || '').trim();
-        if (s && !seen.has(s)) { seen.add(s); cleaned.push(s); }
-      }
-      const res = await api(`/api/chapters/${state.activeChapterId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ planned_meme_terms: cleaned.slice(0, 5) }),
-      });
-      if (res.item) {
-        const idx = state.chapters.findIndex(x => x.id === res.item.id);
-        if (idx !== -1) state.chapters[idx] = res.item;
-        renderUsedMemes(res.item);
-        if (toastMsg) showToast(toastMsg);
-      }
-    }
-
-    async function removePlannedMeme(idx) {
-      const ch = state.chapters.find(x => x.id === state.activeChapterId);
-      if (!ch) return;
-      const terms = [...(ch.planned_meme_terms || [])];
-      const removed = terms.splice(idx, 1)[0];
-      try { await persistPlannedMemes(terms, `已取消指定「${removed}」`); } catch (e) { showToast(e.message); }
-    }
-
-    async function editPlannedMeme(idx) {
-      const ch = state.chapters.find(x => x.id === state.activeChapterId);
-      if (!ch) return;
-      const terms = [...(ch.planned_meme_terms || [])];
-      const oldVal = terms[idx] || '';
-      const nextVal = prompt('修改本章指定热梗（留空取消指定）：', oldVal);
-      if (nextVal === null) return;
-      const trimmed = nextVal.trim();
-      if (!trimmed) terms.splice(idx, 1);
-      else terms[idx] = trimmed;
-      try { await persistPlannedMemes(terms, trimmed ? `已改指定为「${trimmed}」` : `已取消指定「${oldVal}」`); } catch (e) { showToast(e.message); }
-    }
-
-    async function addPlannedMemeFromInput() {
-      const inp = document.getElementById('newPlannedMemeInput');
-      if (!inp) return;
-      const raw = inp.value.trim();
-      if (!raw) return;
-      const parts = raw.split(/[，,、/]+/).map(s => s.trim()).filter(Boolean);
-      if (!parts.length) return;
-      await addPlannedMemeTerms(parts);
-    }
-
-    async function addPlannedMemeTerms(newTerms) {
-      const ch = state.chapters.find(x => x.id === state.activeChapterId);
-      if (!ch) return;
-      const terms = [...(ch.planned_meme_terms || []), ...newTerms];
-      try { await persistPlannedMemes(terms, `🎯 已指定本章写前用梗：${newTerms.join('、')}`); } catch (e) { showToast(e.message); }
     }
 
     async function persistUsedMemes(nextTerms, toastMsg) {
@@ -2455,32 +2377,120 @@
 
     async function loadMemePreview() {
       if (!state.book) return;
-      const scenes = Array.from(state.activeScenes).join(',');
-      const q = document.getElementById('memeSearchQ').value.trim();
-      const ch = state.chapters.find(x => x.id === state.activeChapterId);
-      const chNo = ch ? ch.chapter_no : 0;
       try {
-        const res = await api(`/api/books/${state.book.id}/memes/preview?scenes=${encodeURIComponent(scenes)}&q=${encodeURIComponent(q)}&chapter_no=${chNo}`);
-        const modeTag = res.curated_only ? '👑 置顶精选白名单' : '⭐ 经典底库';
-        document.getElementById('memeBridgeStatus').textContent =
-          res.source === 'meme-kb'
-            ? `🟢 已连 meme-kb（${modeTag} · 避开近 ${state.book.meme_cooldown_chapters} 章用过的 ${res.cooled_count} 个梗）`
-            : `🟡 本地兜底梗库（可在 ⚙️ 设置配置 meme-kb 连接）`;
-        document.getElementById('memePreviewList').innerHTML = (res.items || []).map(m => `
-          <div class="mini-card" style="cursor:pointer" onclick="navigator.clipboard.writeText('${esc(m.term)}').then(()=>showToast('已复制梗词：${esc(m.term)}'))" title="点击复制梗词">
-            <div class="mini-card-head">
-              <span>🔥 ${esc(m.term)}</span>
-              <span style="display:inline-flex;align-items:center;gap:4px">
-                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:10px;background:#EEF2FF;color:#3730A3;border-color:#C7D2FE" onclick="event.stopPropagation();addPlannedMemeTerms(['${esc(m.term)}'])" title="指定给本章写前使用（指定后AI只用这几个）">🎯 指定本章</button>
-                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:10px" onclick="event.stopPropagation();addUsedMemeTerms(['${esc(m.term)}'])" title="记录为本章已融入热梗">＋已用</button>
+        const res = await api(`/api/agent/memes?pinned_only=true&limit=200&book_id=${state.book.id}`);
+        state.pinnedMemes = res.items || [];
+        state.pinnedMemeSource = res.source || 'fallback';
+        renderLearnedMemesList();
+      } catch (e) {
+        const stEl = document.getElementById('memeBridgeStatus');
+        if (stEl) stEl.textContent = 'AI 梗库加载失败';
+      }
+    }
+
+    function renderLearnedMemesList() {
+      const items = state.pinnedMemes || [];
+      const learnedCnt = items.filter(m => !!(m.study_note && m.study_note.trim())).length;
+      const pendingCnt = items.length - learnedCnt;
+      const stEl = document.getElementById('memeBridgeStatus');
+      if (stEl) {
+        stEl.textContent = state.pinnedMemeSource === 'meme-kb'
+          ? `📚 置顶梗 ${items.length} 条（✅ 已吃透 ${learnedCnt} · ⏳ 待学 ${pendingCnt}）`
+          : `🟡 本地兜底梗 ${items.length} 条（请先在 ⚙️ 设置连接 meme-kb）`;
+      }
+      const flt = (document.getElementById('memeLearnFilter') && document.getElementById('memeLearnFilter').value) || 'all';
+      const q = ((document.getElementById('memeSearchQ') && document.getElementById('memeSearchQ').value) || '').trim().toLowerCase();
+      const filtered = items.filter(m => {
+        const hasNote = !!(m.study_note && m.study_note.trim());
+        if (flt === 'learned' && !hasNote) return false;
+        if (flt === 'pending' && hasNote) return false;
+        if (q) {
+          const hay = `${m.term || ''} ${m.study_note || ''} ${m.meaning || ''} ${(m.scene_tags || []).join(' ')}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      const canSyncNote = state.pinnedMemeSource === 'meme-kb';
+      const listEl = document.getElementById('memePreviewList');
+      if (!listEl) return;
+      listEl.innerHTML = filtered.map(m => {
+        const hasNote = !!(m.study_note && m.study_note.trim());
+        const statusPill = hasNote
+          ? '<span style="background:#DCFCE7;color:#166534;font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px">✅ 已吃透</span>'
+          : '<span style="background:#FEF3C7;color:#92400E;font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px">⏳ 待学习</span>';
+        const usedPill = m.last_used_chapter
+          ? `<span style="background:#EEF2FF;color:#3730A3;font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px">第${m.last_used_chapter}章用过</span>`
+          : '';
+        const editBtns = canSyncNote ? `
+          <button type="button" class="btn-sm" style="padding:1px 6px;font-size:10px" onclick="event.stopPropagation();toggleStudioMemeNoteEdit(${m.id})" title="查看或编辑 AI 学习笔记">✏️ 笔记</button>
+          ${hasNote ? `<button type="button" class="btn-sm" style="padding:1px 6px;font-size:10px;color:#B45309;border-color:#FCD34D" onclick="event.stopPropagation();clearStudioMemeNote(${m.id})" title="清空当前笔记，写稿 Agent 下次将自动重新联网学习">🔄 清空重学</button>` : ''}
+        ` : '';
+        const bodyHtml = hasNote
+          ? `<div style="margin-top:5px;padding:6px 8px;border-radius:8px;background:#F0FDF4;border:1px solid #BBF7D0;color:#14532D;font-size:11.5px;line-height:1.55;white-space:pre-wrap"><strong>📚 AI 吃透笔记：</strong>\n${esc(m.study_note)}</div>`
+          : `<div style="margin-top:4px;color:var(--muted);font-size:11.5px;line-height:1.5">${esc(m.meaning || '暂无释义')}</div>`;
+        return `
+          <div class="mini-card">
+            <div class="mini-card-head" style="align-items:flex-start;gap:4px">
+              <span style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">📌 <span style="color:var(--muted);font-size:10px">#${m.id}</span> <strong>${esc(m.term)}</strong> ${statusPill} ${usedPill}</span>
+              <span style="display:inline-flex;align-items:center;gap:3px;flex-shrink:0">
+                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:10px" onclick="event.stopPropagation();copyPinnedMemeTerm(${m.id})" title="复制梗词">📋</button>
+                ${editBtns}
               </span>
             </div>
-            <div style="color:var(--muted)">${esc(m.meaning)}</div>
-            ${m.example_dialogue ? `<div style="margin-top:4px;color:var(--tomato-dark);font-size:11px">例：${esc(m.example_dialogue)}</div>` : ''}
-          </div>`).join('') || '<div style="font-size:12px;color:var(--muted)">暂无匹配热梗（如已开启置顶精选白名单，请先去 meme-kb 置顶常用神梗）</div>';
-      } catch (e) {
-        document.getElementById('memeBridgeStatus').textContent = '热梗加载失败';
-      }
+            ${bodyHtml}
+            <div id="memeNoteEditWrap_${m.id}" style="display:none;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border)">
+              <textarea id="memeNoteTa_${m.id}" rows="4" style="width:100%;font-size:11.5px;line-height:1.5" placeholder="出处/笑点/适用场景/避坑禁忌...">${esc(m.study_note || '')}</textarea>
+              <div style="display:flex;justify-content:flex-end;gap:5px;margin-top:4px">
+                <button type="button" class="btn-sm" onclick="toggleStudioMemeNoteEdit(${m.id}, false)">取消</button>
+                <button type="button" class="btn-sm btn-primary" onclick="saveStudioMemeNote(${m.id})">💾 保存笔记</button>
+              </div>
+            </div>
+          </div>`;
+      }).join('') || '<div style="font-size:12px;color:var(--muted)">暂无匹配的置顶梗（可先在 meme-kb 置顶新梗，写稿 Agent 会自动联网吃透并写回笔记）</div>';
+    }
+
+    function copyPinnedMemeTerm(memeId) {
+      const item = (state.pinnedMemes || []).find(x => x.id === memeId);
+      if (!item || !item.term) return;
+      navigator.clipboard.writeText(item.term).then(() => showToast(`已复制梗词：${item.term}`));
+    }
+
+    function toggleStudioMemeNoteEdit(memeId, forceOpen = null) {
+      const wrap = document.getElementById(`memeNoteEditWrap_${memeId}`);
+      if (!wrap) return;
+      const shouldShow = forceOpen !== null ? forceOpen : (wrap.style.display === 'none');
+      wrap.style.display = shouldShow ? 'block' : 'none';
+    }
+
+    async function saveStudioMemeNote(memeId) {
+      const ta = document.getElementById(`memeNoteTa_${memeId}`);
+      if (!ta) return;
+      const note = ta.value.trim();
+      try {
+        await api(`/api/agent/memes/${memeId}/study-note`, {
+          method: 'PATCH',
+          body: JSON.stringify({ study_note: note }),
+        });
+        const item = (state.pinnedMemes || []).find(x => x.id === memeId);
+        if (item) item.study_note = note;
+        renderLearnedMemesList();
+        showToast('✅ 已同步更新 meme-kb 学习笔记！');
+      } catch (e) { showToast(e.message); }
+    }
+
+    async function clearStudioMemeNote(memeId) {
+      const item = (state.pinnedMemes || []).find(x => x.id === memeId);
+      const label = item ? `「${item.term}」` : `#${memeId}`;
+      if (!confirm(`确定清空 ${label} 的 AI 学习笔记吗？\n清空后，写稿 Agent 下次写稿时会重新联网查找最新出处与用法并写回。`)) return;
+      try {
+        await api(`/api/agent/memes/${memeId}/study-note`, {
+          method: 'PATCH',
+          body: JSON.stringify({ study_note: '' }),
+        });
+        if (item) item.study_note = '';
+        renderLearnedMemesList();
+        showToast(`🧹 已清空 ${label} 笔记，下次写稿将重新联网学习！`);
+      } catch (e) { showToast(e.message); }
     }
 
     function renderCharacters() {
@@ -2851,7 +2861,6 @@
       if (document.getElementById('bmCombatMode')) document.getElementById('bmCombatMode').value = b.combat_mode || 'combat';
       if (document.getElementById('bmMinEmotion')) document.getElementById('bmMinEmotion').value = String(b.min_emotion ?? -2);
       document.getElementById('bmIntensity').value = b.meme_density || (b.meme_intensity === 'off' ? 'none' : (b.meme_intensity || 'medium'));
-      document.getElementById('bmCooldown').value = b.meme_cooldown_chapters ?? 15;
       document.getElementById('bmTargetWords').value = b.target_words_per_chapter || 2300;
       document.getElementById('bmMinWords').value = b.min_words_per_chapter || 0;
       document.getElementById('bmMaxWords').value = b.max_words_per_chapter || 0;
@@ -2893,7 +2902,6 @@
           min_emotion: document.getElementById('bmMinEmotion') ? parseInt(document.getElementById('bmMinEmotion').value, 10) : undefined,
           meme_density: document.getElementById('bmIntensity').value,
           meme_intensity: document.getElementById('bmIntensity').value,
-          meme_cooldown_chapters: parseInt(document.getElementById('bmCooldown').value || '15', 10),
           target_words_per_chapter: parseInt(document.getElementById('bmTargetWords').value || '2300', 10),
           min_words_per_chapter: parseInt(document.getElementById('bmMinWords').value || '0', 10),
           max_words_per_chapter: parseInt(document.getElementById('bmMaxWords').value || '0', 10),
@@ -3146,8 +3154,6 @@
         document.getElementById('cfgMemeUrl').value = s.meme_kb_url || 'https://meme.cgzhm.top';
         document.getElementById('cfgMemeKey').value = '';
         document.getElementById('cfgMemeHint').textContent = s.meme_kb_api_key_masked ? `(${s.meme_kb_api_key_masked})` : '';
-        const curatedCb = document.getElementById('cfgMemeCuratedOnly');
-        if (curatedCb) curatedCb.checked = !!s.meme_curated_only;
         document.getElementById('cfgAuthor').value = s.author_name || '阿喵冲浪日记';
         document.getElementById('cfgDomain').value = s.public_domain || 'novel.cgzhm.top';
         document.getElementById('cfgWriterKey').value = '';
@@ -3226,7 +3232,6 @@
         deepseek_chapter_read_chars: parseInt((document.getElementById('cfgDeepseekReadChars') && document.getElementById('cfgDeepseekReadChars').value) || '10000', 10),
         deepseek_max_output_tokens: parseInt((document.getElementById('cfgDeepseekMaxOut') && document.getElementById('cfgDeepseekMaxOut').value) || '2400', 10),
         meme_kb_url: document.getElementById('cfgMemeUrl').value.trim(),
-        meme_curated_only: !!(document.getElementById('cfgMemeCuratedOnly') && document.getElementById('cfgMemeCuratedOnly').checked),
         author_name: document.getElementById('cfgAuthor').value.trim(),
         public_domain: document.getElementById('cfgDomain').value.trim(),
         agent_permissions: agentPerms,

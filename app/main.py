@@ -1843,7 +1843,7 @@ def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
 @app.get("/api/agent/memes", dependencies=[Depends(verify_read_auth)])
 def agent_list_pinned_memes(
     pinned_only: bool = Query(default=True),
-    limit: int = Query(default=50, ge=1, le=100),
+    limit: int = Query(default=50, ge=1, le=200),
     book_id: Optional[int] = Query(default=None),
 ):
     """#7 Lightweight read-only pinned-meme study endpoint for Writing Agents (zero hard blocking)."""
