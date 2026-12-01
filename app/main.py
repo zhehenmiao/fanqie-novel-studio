@@ -82,6 +82,7 @@ from app.db import (
     list_task_logs,
     list_timeline_events,
     list_volumes,
+    mark_chapters_published_batch,
     query_publish_queue,
     revert_memory_change_log,
     save_chapter_revision,
@@ -667,6 +668,12 @@ class CoverUploadReq(BaseModel):
 
 
 class MarkPublishedReq(BaseModel):
+    published_url: str = ""
+
+
+class MarkPublishedBatchReq(BaseModel):
+    chapter_ids: List[int] = Field(default_factory=list)
+    chapter_nos: List[int] = Field(default_factory=list)
     published_url: str = ""
 
 
@@ -2455,6 +2462,49 @@ def export_book_zip(book_id: int):
     )
 
 
+@app.get("/api/publisher/overview", dependencies=[Depends(require_publisher_perm("publisher.queue_read"))])
+def publisher_overview():
+    """Publisher Agent single-call book catalog: book metadata, cover, signing readiness, calibrated volumes & queue counts."""
+    author = (get_all_app_settings().get("author_name") or "").strip() or "阿喵冲浪日记"
+    books_out: List[Dict[str, Any]] = []
+    for b in list_books():
+        vols = [
+            {
+                "volume_no": int(v["volume_no"]),
+                "title": v.get("title") or f"第{v['volume_no']}卷",
+                "start_chapter": int(v.get("start_chapter") or 0),
+                "end_chapter": int(v.get("end_chapter") or 0),
+                "status": v.get("status") or "active",
+            }
+            for v in list_volumes(b["id"])
+        ]
+        target_sig = int(b.get("signing_target_words") or 150000)
+        tot_words = int(b.get("total_words") or 0)
+        books_out.append(
+            {
+                "id": b["id"],
+                "title": b["title"],
+                "alt_titles": b.get("alt_titles") or [],
+                "genre": b["genre"],
+                "mode": b["mode"],
+                "status": b.get("status") or "writing",
+                "paused": bool(b.get("paused", False)),
+                "blurb": b.get("blurb") or "",
+                "tags": b.get("tags") or [],
+                "cover_url": b.get("cover_url") or "",
+                "signing_target_words": target_sig,
+                "total_words": tot_words,
+                "ready_for_signing": tot_words >= target_sig,
+                "chapters_total": int(b.get("chapters_total") or 0),
+                "chapters_written": int(b.get("chapters_written") or 0),
+                "chapters_ready": int(b.get("chapters_ready") or 0),
+                "chapters_published": int(b.get("chapters_published") or 0),
+                "volumes": vols,
+            }
+        )
+    return {"ok": True, "author_name": author, "items": books_out}
+
+
 @app.get("/api/chapters/queue", dependencies=[Depends(require_publisher_perm("publisher.queue_read"))])
 def get_publish_queue(
     status: str = Query(default="ready"),
@@ -2478,20 +2528,51 @@ def latest_chapter_for_agent(
 
 @app.post("/api/chapters/{chapter_id}/mark-published", dependencies=[Depends(require_publisher_perm("publisher.mark_published"))])
 def mark_chapter_published(chapter_id: int, req: MarkPublishedReq):
-    """Allowed ONLY for Admin or external Publishing Agents using publisher_api_key to close the Fanqie upload loop."""
+    """Allowed ONLY for Admin or external Publishing Agents using publisher_api_key to close the Fanqie upload loop (idempotent & rejects empty chapters)."""
+    ch = get_chapter(chapter_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="未找到该章节")
+    if not str(ch.get("content") or "").strip():
+        raise HTTPException(status_code=400, detail="该章节尚无正文内容，禁止标记为已发布")
+    url_clean = req.published_url.strip()
+    if ch.get("status") == "published":
+        if url_clean and not str(ch.get("published_url") or "").strip():
+            ch = update_chapter(chapter_id, {"published_url": url_clean}) or ch
+        return {"ok": True, "already_published": True, "item": ch}
     updated = update_chapter(
         chapter_id,
         {
             "status": "published",
             "published_at": now_iso(),
-            "published_url": req.published_url.strip(),
+            "published_url": url_clean,
             "publish_error": "",
             "locked_for_edit": False,
         },
     )
-    if not updated:
-        raise HTTPException(status_code=404, detail="未找到该章节")
-    return {"ok": True, "item": updated}
+    add_task_log("mark_published", "success", f"[发布 Agent] 第 {ch['chapter_no']} 章《{ch['title']}》已标记为 published")
+    return {"ok": True, "already_published": False, "item": updated}
+
+
+@app.post("/api/publisher/books/{book_id}/mark-published-batch", dependencies=[Depends(require_publisher_perm("publisher.mark_published"))])
+def publisher_mark_published_batch(book_id: int, req: MarkPublishedBatchReq):
+    """Batch mark uploaded chapters of a book as published (ideal for whole-book 15w/30w Fanqie upload completion)."""
+    book = get_book(book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到该书")
+    if not req.chapter_ids and not req.chapter_nos:
+        raise HTTPException(status_code=400, detail="请至少传入 chapter_ids 或 chapter_nos 列表")
+    res = mark_chapters_published_batch(
+        book_id=book_id,
+        chapter_ids=req.chapter_ids,
+        chapter_nos=req.chapter_nos,
+        published_url=req.published_url,
+    )
+    add_task_log(
+        "mark_published_batch",
+        "success",
+        f"[发布 Agent 批量已发] 《{book['title']}》新标已发 {res['updated_count']} 章（已幂等跳过 {res['already_published_count']} 章）",
+    )
+    return res
 
 
 @app.post("/api/chapters/{chapter_id}/unready", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])

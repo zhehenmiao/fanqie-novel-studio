@@ -684,7 +684,8 @@ def list_books(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
                 SELECT COUNT(*) AS ch_total,
                        SUM(CASE WHEN content != '' THEN 1 ELSE 0 END) AS ch_written,
                        COALESCE(SUM(word_count), 0) AS total_words,
-                       SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ch_ready
+                       SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ch_ready,
+                       SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS ch_published
                 FROM chapters WHERE book_id = ?
                 """,
                 (b["id"],),
@@ -692,6 +693,7 @@ def list_books(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
             b["chapters_total"] = stats["ch_total"] or 0
             b["chapters_written"] = stats["ch_written"] or 0
             b["chapters_ready"] = stats["ch_ready"] or 0
+            b["chapters_published"] = stats["ch_published"] or 0
             b["total_words"] = stats["total_words"] or 0
             out.append(b)
         return out
@@ -708,7 +710,8 @@ def get_book(book_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, 
             SELECT COUNT(*) AS ch_total,
                    SUM(CASE WHEN content != '' THEN 1 ELSE 0 END) AS ch_written,
                    COALESCE(SUM(word_count), 0) AS total_words,
-                   SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ch_ready
+                   SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ch_ready,
+                   SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS ch_published
             FROM chapters WHERE book_id = ?
             """,
             (book_id,),
@@ -716,6 +719,7 @@ def get_book(book_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, 
         b["chapters_total"] = stats["ch_total"] or 0
         b["chapters_written"] = stats["ch_written"] or 0
         b["chapters_ready"] = stats["ch_ready"] or 0
+        b["chapters_published"] = stats["ch_published"] or 0
         b["total_words"] = stats["total_words"] or 0
         return b
 
@@ -2373,7 +2377,7 @@ def query_publish_queue(
     limit: int = 10,
     db_path: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Publishing Agent queue: returns chapters ordered by chapter_no ASC with parent book metadata (skips locked_for_edit ready chapters)."""
+    """Publishing Agent queue: returns chapters ordered by chapter_no ASC with calibrated volume bounds, book metadata, and META-stripped content."""
     where = ["c.content != ''"]
     params: List[Any] = []
     if status:
@@ -2387,7 +2391,16 @@ def query_publish_queue(
     with get_conn(db_path) as conn:
         rows = conn.execute(
             f"""
-            SELECT c.*, b.title AS book_title, b.genre AS book_genre, b.mode AS book_mode, b.cover_url AS book_cover_url
+            SELECT c.*,
+                   b.title AS book_title,
+                   b.genre AS book_genre,
+                   b.mode AS book_mode,
+                   b.status AS book_status,
+                   b.paused AS book_paused,
+                   b.blurb AS book_blurb,
+                   b.tags AS book_tags,
+                   b.signing_target_words AS book_signing_target_words,
+                   b.cover_url AS book_cover_url
             FROM chapters c
             JOIN books b ON b.id = c.book_id
             WHERE {' AND '.join(where)}
@@ -2396,11 +2409,116 @@ def query_publish_queue(
             """,
             params + [limit],
         ).fetchall()
+        book_vols: Dict[int, List[Dict[str, Any]]] = {}
+        bids = sorted({int(r["book_id"]) for r in rows})
+        for bid in bids:
+            vrows = conn.execute(
+                "SELECT volume_no, title, start_chapter, end_chapter FROM volumes WHERE book_id = ? ORDER BY volume_no ASC, id ASC",
+                (bid,),
+            ).fetchall()
+            vlist: List[Dict[str, Any]] = []
+            for vr in vrows:
+                vd = dict(vr)
+                if int(vd.get("start_chapter") or 0) <= 0 or int(vd.get("end_chapter") or 0) <= 0:
+                    ps, pe = parse_volume_chapter_range_from_title(str(vd.get("title") or ""))
+                    if ps > 0 and pe >= ps:
+                        vd["start_chapter"] = int(vd.get("start_chapter") or 0) or ps
+                        vd["end_chapter"] = int(vd.get("end_chapter") or 0) or pe
+                vlist.append(vd)
+            book_vols[bid] = vlist
+
         out = []
         for r in rows:
             d = _chapter_row(r)
+            bid = int(d["book_id"])
+            ch_no = int(d.get("chapter_no") or 1)
+            vols = book_vols.get(bid) or []
+            vols_meta = {int(v["volume_no"]): str(v.get("title") or f"第{v['volume_no']}卷") for v in vols}
+            resolved_vno = 0
+            for v in vols:
+                s_ch = int(v.get("start_chapter") or 0)
+                e_ch = int(v.get("end_chapter") or 0)
+                if s_ch > 0 and e_ch >= s_ch and s_ch <= ch_no <= e_ch:
+                    resolved_vno = int(v["volume_no"])
+                    break
+            if resolved_vno > 0:
+                d["volume_no"] = resolved_vno
+                d["volume_title"] = vols_meta.get(resolved_vno) or d.get("volume_title") or f"第{resolved_vno}卷"
+            elif int(d.get("volume_no") or 1) in vols_meta:
+                d["volume_title"] = vols_meta[int(d["volume_no"])]
+
+            raw_content = str(d.get("content") or "")
+            clean_content = re.sub(r"^<!--\s*META\s*\{[\s\S]*?\}\s*-->\s*", "", raw_content).strip()
+            if clean_content != raw_content:
+                d["content"] = clean_content
+                d["word_count"] = count_chinese_words(clean_content)
+
+            d["book_tags"] = _json_loads(d.get("book_tags"), [])
+            d["book_paused"] = bool(d.get("book_paused", 0))
             out.append(d)
         return out
+
+
+def mark_chapters_published_batch(
+    book_id: int,
+    chapter_ids: Optional[List[int]] = None,
+    chapter_nos: Optional[List[int]] = None,
+    published_url: str = "",
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Batch mark non-empty chapters of a book as published (idempotently skips already-published and empty outline chapters)."""
+    ts = now_iso()
+    url_val = str(published_url or "").strip()
+    id_set = [int(x) for x in (chapter_ids or []) if int(x) > 0]
+    no_set = [int(x) for x in (chapter_nos or []) if int(x) > 0]
+    updated_ids: List[int] = []
+    already_published_count = 0
+    skipped_empty_nos: List[int] = []
+
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, chapter_no, content, status, published_url FROM chapters WHERE book_id = ? ORDER BY chapter_no ASC",
+            (int(book_id),),
+        ).fetchall()
+        for r in rows:
+            cid = int(r["id"])
+            cno = int(r["chapter_no"])
+            if id_set and cid not in id_set:
+                continue
+            if no_set and cno not in no_set:
+                continue
+            if not str(r["content"] or "").strip():
+                skipped_empty_nos.append(cno)
+                continue
+            if r["status"] == "published":
+                already_published_count += 1
+                if url_val and not str(r["published_url"] or "").strip():
+                    conn.execute("UPDATE chapters SET published_url = ?, updated_at = ? WHERE id = ?", (url_val, ts, cid))
+                continue
+            conn.execute(
+                """
+                UPDATE chapters
+                SET status = 'published',
+                    published_at = ?,
+                    published_url = CASE WHEN ? != '' THEN ? ELSE published_url END,
+                    publish_error = '',
+                    locked_for_edit = 0,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (ts, url_val, url_val, ts, cid),
+            )
+            updated_ids.append(cid)
+        if updated_ids:
+            conn.execute("UPDATE books SET updated_at = ? WHERE id = ?", (ts, int(book_id)))
+
+    return {
+        "ok": True,
+        "updated_count": len(updated_ids),
+        "updated_ids": updated_ids,
+        "already_published_count": already_published_count,
+        "skipped_empty_chapter_nos": skipped_empty_nos,
+    }
 
 
 # ---------- V3 Pyramid Memory Summaries CRUD ----------

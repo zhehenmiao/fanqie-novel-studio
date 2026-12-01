@@ -3268,82 +3268,98 @@
         document.getElementById('agentDocDesc').textContent =
           '🔒 写稿 Agent 仅拥有创作与记忆维护权限（开书/卷纲/势力/人物/伏笔/双时间线/写稿提交），绝对不可调用 mark-published 或修改系统设置！';
         document.getElementById('agentDocText').value =
-`【给服务器端「写稿 Agent」的专属协作协议】
+`【给服务器端「写稿 Agent」的专属协作协议（v3.4）】
 鉴权 Header：Authorization: Bearer <⚙️设置里的 writer_api_key>
 
 一、开新书前期 5 件套立项（书名简介 + 设定圣经 + 卷纲 + 势力地图 + 人物卡 + 前 10 章细纲）
 POST https://${domain}/api/agent/books
-Body JSON 示例：
+Body JSON 关键字段：
 {
   "title": "书名（15字内直给卖点）",
   "mode": "serial",
   "genre": "玄幻修仙",
-  "meme_intensity": "medium",
+  "combat_mode": "combat",          // 可选：combat(战力) | non_combat(职场/怪谈/校园智斗)
+  "meme_density": "medium",         // 软浓度基调：none | light | medium | heavy
+  "min_emotion": -2,                // 情绪深谷底线：-1 ~ -5
+  "signing_target_words": 150000,
   "blurb": "番茄高转化简介...",
-  "story_bible": "世界观/金手指规则/战力境界体系...",
-  "volumes": [{"volume_no": 1, "title": "第一卷 卷名", "target_words": 100000, "main_map": "...", "main_boss": "...", "goal": "...", "climax": "..."}],
+  "story_bible": "世界观/金手指规则与限制/升级或博弈体系...",
+  "volumes": [{"volume_no": 1, "title": "第一卷（第1~30章）", "start_chapter": 1, "end_chapter": 30, "target_words": 70000, "main_map": "...", "main_boss": "...", "goal": "...", "climax": "..."}],
   "factions": [{"name": "势力名", "kind": "宗门", "leaders": "...", "territory": "...", "resources": "...", "relation": "敌对"}],
-  "characters": [{"name": "有辨识度新名字（禁用林凡/叶凡/陈默/苏清雪等撞车名）", "role": "主角", "realm_or_level": "..."}],
-  "foreshadows": [{"title": "伏笔", "details": "...", "planted_chapter": 1, "priority": "high"}],
-  "chapters": [{"chapter_no": 1, "title": "章名", "scene_tags": ["装逼打脸"], "outline": "...", "hook_plan": "..."}]
+  "characters": [{"name": "新名字（严禁撞车名）", "role": "主角", "is_protagonist": true, "realm_or_level": "..."}],
+  "foreshadows": [{"title": "伏笔", "details": "...", "planted_chapter": 1, "planned_resolve_chapter": 25, "priority": "high"}],
+  "chapters": [{"chapter_no": 1, "title": "章名", "scene_tags": ["震惊反转"], "meme_density": "medium", "emotion_score": 2, "outline": "...", "hook_plan": "..."}]
 }
-（增量维护也支持：PATCH /api/agent/books/{book_id}、POST /api/agent/books/{book_id}/volumes|factions|characters|foreshadows|timeline|chapters/batch-outlines）
+（增量维护也支持：PATCH /api/agent/books/{id}、PATCH /api/agent/books/{id}/volumes/{vno}、POST /api/agent/books/{id}/volumes|factions|characters|foreshadows|timeline|chapters/batch-outlines）
 
-二、多书矩阵全自动写稿 + 防吃书回写闭环
-1. 拉取矩阵里最告急的一章完整写作包（自动按「存稿低于警戒线优先 → 优先级 P1~P10 → 跳过已暂停书籍」派单，已打包设定圣经+当前卷纲+势力地图+人物卡+伏笔+双时间线+节奏/伏笔超时预警+meme-kb热梗+40+去AI味黑名单+起名红线）：
-   GET https://${domain}/api/agent/next-task
-   （不传 book_id 自动按矩阵存稿告急度派单，也支持 ?book_id=1 或查矩阵总览 GET /api/matrix/overview）
+二、多书矩阵全自动写稿 + 置顶梗按需学习 + 质检门禁闭环
+1. 拉取写作包 & 置顶梗：
+   - 矩阵总览 / 领取最急章：GET https://${domain}/api/matrix/overview · GET https://${domain}/api/agent/next-task
+   - 按需查看作者置顶梗（有 study_note 直接复用，禁重复联网）：GET https://${domain}/api/agent/memes?pinned_only=true&limit=200&book_id={book_id}
+   - 首次联网吃透后回写笔记：PATCH https://${domain}/api/agent/memes/{meme_id}/study-note
+   - 同源本地/远端质检词表与字数上下限：GET https://${domain}/api/agent/lint-rules?book_id={book_id}
 
-2. 用你的服务器 Agent 模型严格按 system_prompt + user_prompt 写完正文后提交入库（覆盖提交会自动留存版本快照）：
+2. 新章定稿提交（含拟声词/Markdown 硬门禁 + 零扣分活人感软雷达 + 伏笔 ID 推进）：
    POST https://${domain}/api/agent/submit-chapter/{chapter_id}
-   Body JSON:
-   {
-     "title": "润色后的章名（不含第X章）",
-     "content": "完整番茄手机端纯文本正文（单段35~110字，2000~2600字）",
-     "used_meme_terms": ["草台班子"],
-     "summary": "60~120字本章剧情摘要",
-     "emotion_score": 3,
-     "emotion_note": "先抑后扬·当众算时薪打脸",
-     "character_updates": [{"name":"主角名","realm_or_level":"炼气三层","location":"..."}],
-     "faction_updates": [{"name":"势力名","relation":"敌对","notes":"本章冲突变化"}],
-     "new_foreshadows": [{"title":"新伏笔","details":"...","priority":"high"}],
-     "resolved_foreshadows": ["已回收旧伏笔标题"],
-     "timeline_event": {"in_world_time":"第三天夜","reader_known":"...","author_truth":"..."},
-     "status": "ready"
-   }
-   → 接口立即返回进阶 quality_report（含 AI 套话 / 句式开头单调 / 跨章口头禅复读 / 菜市场撞车名检查）：若 level != "green"，请根据 issues 自我返工后重新提交，达标再设 status="ready"！
+   （关键支持：dry_run、skip_state_update、meme_density、progressed_foreshadow_ids、resolved_foreshadow_ids；已发布章受 409 锁保护）
 
-三、已默认开放的进阶维护接口（均可在「⚙️ 设置」中随时手动勾选开关）
-- 自查当前已开通权限：GET https://${domain}/api/agent/permissions
-- 重绘 / 换风格 600×800 封面：POST https://${domain}/api/books/{book_id}/cover
-- 标记双时间线已揭晓 / 回收伏笔：PATCH https://${domain}/api/timeline/{ev_id} · PATCH https://${domain}/api/foreshadows/{fs_id}
-- 历史版本一键回滚：POST https://${domain}/api/chapters/{chapter_id}/revisions/{rev_id}/rollback
-- 新建 / 更新自定义写作 Skill：PUT https://${domain}/api/skills`;
+3. 存量历史章纯修稿（零状态回写，自动锁定维持 published 不变）：
+   PATCH https://${domain}/api/agent/chapters/{chapter_id}/polish
+
+三、进阶维护接口（受 ⚙️ 设置权限开关控制）
+- 自查权限：GET https://${domain}/api/agent/permissions
+- 写阶段/卷终摘要：POST https://${domain}/api/agent/books/{book_id}/summaries
+- 重绘封面 / 标记双时间线 / 退回修稿 lock / 回滚版本 / 保存 Skill：POST /cover · PATCH /timeline/{id} · POST /unready · POST /rollback · PUT /skills`;
       } else {
         document.getElementById('agentDocDesc').textContent =
-          '🔒 番茄发布 Agent 仅拥有待发队列只读权限与 mark-published 回写权限，绝对不可修改正文、大纲、人物设定或系统配置！';
+          '🔒 番茄发布 Agent 拥有书库/待发队列只读权限、发布状态（单章/批量）与实盘留存回传权限，绝对不可修改正文、大纲、人物设定或系统配置！';
         document.getElementById('agentDocText').value =
-`【给服务器端「番茄发布 Agent」的专属接入协议】
+`【给服务器端「番茄发布 Agent」的专属接入协议（v3.4）】
 鉴权 Header：Authorization: Bearer <⚙️设置里的 publisher_api_key>
 
-1. 按章号从小到大拉取下一章状态为「🟢 待发 (ready)」的章节：
-   GET https://${domain}/api/chapters/latest?status=ready
-   （也可指定书 ID：?status=ready&book_id=1，或批量查看队列 GET /api/chapters/queue?status=ready&limit=10）
-
+一、选书与开书元数据准备（含审签门槛、封面与自动校准后的分卷区间）
+1. 一键总览全部书稿的审签进度、分卷规划与待发数量：
+   GET https://${domain}/api/publisher/overview
    返回关键字段：
-   - item.id（章节 ID，回写时用）
-   - item.book_title / item.book_cover_url（书名与 600×800 封面地址）
-   - item.chapter_no / item.title / item.content（纯文本手机端排版正文，可直接填进番茄后台）
+   - author_name / items[].id / title / alt_titles / genre / mode / status (writing/paused/completed/dropped)
+   - blurb / tags / cover_url（600×800 封面直链）
+   - total_words / signing_target_words (15万/30万/2万) / ready_for_signing (是否已达审签总字数)
+   - chapters_ready / chapters_published / volumes[]（含 volume_no, title, start_chapter, end_chapter）
+
+2. 整本或分卷纯净成品下载（自动剥离注释块与校准分卷，适合整本导入核验）：
+   GET https://${domain}/api/books/{book_id}/export/txt
+   GET https://${domain}/api/books/{book_id}/export/volumes-zip
+
+二、逐章拉取待发队列 & 上传番茄草稿箱
+1. 拉取下一章「🟢 待发 (ready)」章节（自动跳过 locked_for_edit=1 修稿锁定章节，自动剥离 META 头并校准老书分卷号）：
+   GET https://${domain}/api/chapters/latest?status=ready
+   （也可指定书 ID：?status=ready&book_id=1，或批量查看队列 GET /api/chapters/queue?status=ready&limit=50）
+
+   关键返回字段：
+   - item.id / item.book_id / item.book_title / item.book_status / item.book_cover_url / item.book_blurb / item.book_tags
+   - item.volume_no / item.volume_title（已按卷纲边界精准校准）
+   - item.chapter_no / item.title / item.content（纯文本手机端排版正文）
    - item.word_count（非空白字数）
 
-2. 通过浏览器自动化写入 fanqienovel.com 番茄作家后台草稿箱（2026 新规：Lv.0~1 新号须写满 15 万字完本一次性审签，Lv.2+ 支持 2 万字连载审签）。
+2. 写入 fanqienovel.com 番茄作家后台草稿箱（2026 新规：Lv.0~1 新号写满 15 万字或 30 万字完本审签，Lv.2+ 支持 2 万字连载审签）。
 
-3. 上传成功后回写已发布状态（避免重复发布）：
+三、回写发布结果 & 上报实盘留存数据
+1. 单章上传成功（幂等安全，拒收空章）：
    POST https://${domain}/api/chapters/{item.id}/mark-published
-   Body JSON:
-   {
-     "published_url": "番茄草稿箱/章节链接或发布时间备注"
-   }`;
+   Body JSON: { "published_url": "番茄草稿箱/章节链接或发布时间备注" }
+
+2. 整本书/整卷集中上传后一键批量标已发（跳过空章与已发章）：
+   POST https://${domain}/api/publisher/books/{book_id}/mark-published-batch
+   Body JSON: { "chapter_ids": [101, 102], "chapter_nos": [], "published_url": "批量上传归档" }
+
+3. 上传失败红灯告警（工作台展示失败次数与报错原因）：
+   POST https://${domain}/api/chapters/{item.id}/publish-failed
+   Body JSON: { "error": "失败原因详情..." }
+
+4. 每日回传番茄后台实盘数据 & 书名封面实验（供 AI 留存诊断使用）：
+   POST https://${domain}/api/publisher/books/{book_id}/metrics
+   Body JSON: { "record_date": "2026-12-01", "readers_active": 1200, "completion_ch3": 42.5, "completion_ch10": 26.0, "urges_count": 35 }
+   POST https://${domain}/api/publisher/books/{book_id}/packaging`;
       }
     }
     function switchAgentDocTab(tab) {

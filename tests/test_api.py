@@ -2669,6 +2669,116 @@ def test_studio_ai_meme_library_ui_and_legacy_cleanup(client: TestClient, monkey
     assert len(cleared_calls) == 1 and cleared_calls[0] == (2379, "")
 
 
+def test_publisher_v34_overview_calibrated_queue_idempotent_and_batch_publish(client: TestClient):
+    from app import db as db_mod
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put(
+        "/api/settings",
+        headers=admin_h,
+        json={"writer_api_key": "fnw_pub34_w", "publisher_api_key": "fnp_pub34_p"},
+    )
+    writer_h = {"Authorization": "Bearer fnw_pub34_w"}
+    pub_h = {"Authorization": "Bearer fnp_pub34_p"}
+
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "发布接口v34测试书",
+            "genre": "都市脑洞",
+            "signing_target_words": 10000,
+            "blurb": "高转化测试简介",
+            "tags": ["都市", "智斗"],
+            "volumes": [
+                {"volume_no": 1, "title": "第一卷 起势（第1~5章）"},
+                {"volume_no": 2, "title": "第二卷 爆发（第6~15章）"},
+            ],
+            "chapters": [
+                {"chapter_no": 1, "volume_no": 1, "title": "第一章", "outline": "开局"},
+                {"chapter_no": 8, "volume_no": 1, "title": "第八章误标卷1", "outline": "二卷内容"},
+                {"chapter_no": 9, "volume_no": 1, "title": "第九章已锁修稿", "outline": "修稿中"},
+                {"chapter_no": 10, "volume_no": 2, "title": "第十章空大纲", "outline": "未写正文"},
+            ],
+        },
+    ).json()
+    bid = bk["book"]["id"]
+    ch_map = {c["chapter_no"]: c for c in bk["chapters"]}
+
+    # Simulate ch1 & ch8 with stray META header in content and legacy volume_no=1 on ch8; ch9 ready+locked
+    db_mod.update_chapter(ch_map[1]["id"], {"content": "第一章纯净正文。" * 350, "status": "ready"})
+    db_mod.update_chapter(ch_map[8]["id"], {"content": '<!-- META {"chapter_no": 8} -->\n\n' + ("第八章纯净正文。" * 350), "status": "ready"})
+    db_mod.update_chapter(ch_map[9]["id"], {"content": "第九章正被锁定修稿。" * 200, "status": "ready", "locked_for_edit": True})
+
+    # 1. Writer key CANNOT call publisher endpoints (401 Unauthorized)
+    assert client.get("/api/publisher/overview", headers=writer_h).status_code == 401
+    assert client.post(
+        f"/api/publisher/books/{bid}/mark-published-batch",
+        headers=writer_h,
+        json={"chapter_nos": [1]},
+    ).status_code == 401
+
+    # 2. Publisher overview returns signing readiness + calibrated volumes + stats
+    ov = client.get("/api/publisher/overview", headers=pub_h)
+    assert ov.status_code == 200
+    ov_book = next(x for x in ov.json()["items"] if x["id"] == bid)
+    assert ov_book["chapters_ready"] == 3
+    assert ov_book["chapters_published"] == 0
+    assert ov_book["blurb"] == "高转化测试简介"
+    assert ov_book["tags"] == ["都市", "智斗"]
+    assert ov_book["volumes"][1]["start_chapter"] == 6 and ov_book["volumes"][1]["end_chapter"] == 15
+
+    # 3. Queue skips locked ch9, calibrates ch8 to volume 2, strips stray META, exposes book metadata
+    q = client.get(f"/api/chapters/queue?status=ready&book_id={bid}&limit=10", headers=pub_h)
+    assert q.status_code == 200
+    items = q.json()["items"]
+    assert [it["chapter_no"] for it in items] == [1, 8]
+    assert items[0]["book_blurb"] == "高转化测试简介"
+    assert items[0]["book_tags"] == ["都市", "智斗"]
+    assert items[1]["volume_no"] == 2
+    assert "第二卷 爆发" in items[1]["volume_title"]
+    assert "<!-- META" not in items[1]["content"]
+
+    # 4. Empty outline ch10 rejected by mark-published; valid ch1 idempotent on repeated call
+    empty_res = client.post(
+        f"/api/chapters/{ch_map[10]['id']}/mark-published",
+        headers=pub_h,
+        json={"published_url": "x"},
+    )
+    assert empty_res.status_code == 400
+    m1 = client.post(
+        f"/api/chapters/{ch_map[1]['id']}/mark-published",
+        headers=pub_h,
+        json={"published_url": "https://fanqie.test/ch1"},
+    )
+    assert m1.status_code == 200 and m1.json()["already_published"] is False
+    pub_at_1 = m1.json()["item"]["published_at"]
+    m1_dup = client.post(
+        f"/api/chapters/{ch_map[1]['id']}/mark-published",
+        headers=pub_h,
+        json={"published_url": "https://fanqie.test/ch1"},
+    )
+    assert m1_dup.status_code == 200 and m1_dup.json()["already_published"] is True
+    assert m1_dup.json()["item"]["published_at"] == pub_at_1
+
+    # 5. Batch mark-published updates ch8, idempotently skips ch1, and reports empty ch10
+    batch = client.post(
+        f"/api/publisher/books/{bid}/mark-published-batch",
+        headers=pub_h,
+        json={"chapter_nos": [1, 8, 10], "published_url": "https://fanqie.test/batch"},
+    )
+    assert batch.status_code == 200
+    bd = batch.json()
+    assert bd["updated_count"] == 1 and bd["updated_ids"] == [ch_map[8]["id"]]
+    assert bd["already_published_count"] == 1
+    assert bd["skipped_empty_chapter_nos"] == [10]
+
+    ov2 = next(x for x in client.get("/api/publisher/overview", headers=pub_h).json()["items"] if x["id"] == bid)
+    assert ov2["chapters_published"] == 2
+
+
+
 
 
 
