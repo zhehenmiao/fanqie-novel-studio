@@ -277,7 +277,7 @@ def test_server_agent_writing_loop_dual_timeline_deconstruct_and_deep_review(cli
             "items": [{"term": "这很难评", "meaning": "委婉吐槽离谱", "example_dialogue": "这规则说实话很难评", "source_type": "classic"}],
         },
     )
-    task = client.get(f"/api/agent/next-task?book_id={book_id}", headers=agent_h).json()
+    task = client.get(f"/api/agent/next-task?book_id={book_id}&meme_query=吐槽", headers=agent_h).json()
     assert task["has_task"] is True
     assert "严禁提前泄底" in task["memory_context"]
     assert "镜中世界逃出来的伪人" in task["memory_context"]
@@ -777,10 +777,13 @@ def test_p0_p1_p2_production_upgrades(client: TestClient, monkeypatch):
     assert len(created["timeline_events"]) == 1
     assert created["timeline_events"][0]["in_world_time"] == "入职第一天傍晚"
 
-    # Verify P1-4: heavy intensity guarantees >= 12 candidate memes even when offline/fallback!
+    # Verify #7 on-demand writing-pack (no forced random memes) + heavy intensity union floor on explicit preview!
     monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
     pack12 = client.get(f"/api/agent/writing-pack/{ch12_id}", headers=writer_h).json()
-    assert len(pack12["memes"]) >= 12
+    assert pack12["meme_source"] == "agent_on_demand"
+    assert pack12["memes"] == []
+    prev12 = client.get(f"/api/books/{bid}/memes/preview?chapter_no=12", headers=admin_h).json()
+    assert len(prev12["items"]) >= 12
     # P0-2: Before touching, Ch 12 (planned=45, far away) gives gentle "伏笔推进提醒" + "严禁提前揭晓真相"!
     assert any("伏笔推进提醒" in a and "严禁提前揭晓真相" in a for a in pack12["pacing_alerts"])
     # P2-7: Only 2 outline chapters -> outline_warning is triggered!
@@ -1713,12 +1716,12 @@ def test_v3_2_scene_tags_normalization_and_heavy_meme_pool_union_floor(client: T
     assert ch2_tags and all(t in CHAPTER_SCENES for t in ch2_tags)
     assert "装逼打脸" in ch2_tags and ("社畜发疯" in ch2_tags or "摆烂自嘲" in ch2_tags)
 
-    # 2. Heavy-intensity book with 8 already-cooled memes still gets >= 12 uncooled memes via union floor!
+    # 2. Heavy-intensity book with 8 already-cooled memes still gets >= 12 uncooled memes via explicit preview/union floor!
     cooled_terms = [m["term"] for m in meme_bridge.FALLBACK_MEMES[:8]]
     db_mod.update_chapter(bk["chapters"][0]["id"], {"content": "测试正文" * 20, "used_meme_terms": cooled_terms, "status": "ready"})
 
-    pack2 = client.get(f"/api/agent/writing-pack/{bo['items'][0]['id']}", headers=writer_h).json()
-    returned_terms = [m["term"] for m in pack2["memes"]]
+    prev2 = client.get(f"/api/books/{bk['book']['id']}/memes/preview?chapter_no=2", headers=admin_h).json()
+    returned_terms = [m["term"] for m in prev2["items"]]
     assert len(returned_terms) >= 12
     assert set(returned_terms).isdisjoint(set(cooled_terms))
 
@@ -1851,9 +1854,9 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     pack = client.get(f"/api/agent/writing-pack/{ch_id}", headers=admin_h).json()
     assert "抽象无厘头" in pack["system_prompt"]
     assert "喜剧三拍刀法" in pack["system_prompt"]
-    # Anti-cringe prompt wording: optional inspiration, explicitly allowing 0 memes
-    assert "严禁为了玩梗而玩梗" in pack["user_prompt"]
-    assert "宁可 0 个也不用" in pack["user_prompt"]
+    # Soft-density prompt wording: no hard numeric KPI, allows agent self-control
+    assert "软浓度融梗指引" in pack["user_prompt"]
+    assert "不设硬性条数 KPI" in pack["user_prompt"]
 
     # 5. Author pre-selected planned_meme_terms overrides auto pool & injects ONLY picked memes
     p_plan = client.patch(
@@ -2066,6 +2069,175 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     assert chars_after["林青衣"]["affinity_stage"] == "暗生情愫"
     assert chars_after["新晋圣女"]["affinity"] == 25
     assert chars_after["新晋圣女"]["affinity_stage"] == "初见惊艳"
+
+
+def test_batch1_dual_track_living_prose_sfx_gate_title_dedup_pinned_memes_and_skills(client: TestClient, monkeypatch):
+    import httpx
+    from app import meme_bridge
+    from app.writer import check_title_pattern_warnings, evaluate_chapter_quality
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_b1_key"})
+    writer_h = {"Authorization": "Bearer fnw_b1_key"}
+
+    # 1. #1 Dual-track combat_mode auto-inference + switching + universal anti-arrogance & #2 living-prose rules + Appendix 2 Skill revisions
+    bk_combat = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "修仙双轨测试",
+            "genre": "玄幻修仙",
+            "skill_preset_id": "fanqie_xianxia_dihua",
+            "meme_density": "light",
+            "chapters": [{"chapter_no": 1, "title": "夜探药园", "meme_density": "none"}],
+        },
+    ).json()
+    assert bk_combat["book"]["combat_mode"] == "combat"
+    assert bk_combat["book"]["meme_density"] == "light"
+    pack_c = client.get(f"/api/agent/writing-pack/{bk_combat['chapters'][0]['id']}", headers=writer_h).json()
+    assert "有金手指千万不能自大张扬" in pack_c["skill_rules"]
+    assert "轨 A：有打斗战力系统" in pack_c["skill_rules"]
+    assert "提前 5~20 章埋神秘暗线" in pack_c["skill_rules"]
+    assert "碾压的底牌" not in pack_c["skill_rules"]
+    assert "随手一招" not in pack_c["skill_rules"]
+
+    # Switch to non_combat track and verify Track B rules immediately take effect
+    client.patch(f"/api/books/{bk_combat['book']['id']}", headers=admin_h, json={"combat_mode": "non_combat"})
+    pack_nc = client.get(f"/api/agent/writing-pack/{bk_combat['chapters'][0]['id']}", headers=writer_h).json()
+    assert "轨 B：无打斗战力系统" in pack_nc["skill_rules"]
+    assert "轨 A：有打斗战力系统" not in pack_nc["skill_rules"]
+
+    # Verify all 12 Skill presets carry soft meme_density rule & specific Appendix 2 fixes
+    skills = {s["id"]: s for s in client.get("/api/skills", headers=admin_h).json()["items"]}
+    assert len(skills) == 12
+    for sid, sk in skills.items():
+        assert "meme_density" in sk["rules_markdown"], f"{sid} missing soft meme_density guidance"
+    assert "满好感（86–100）防挂件化铁律" in skills["fanqie_harem_tease"]["rules_markdown"]
+    assert "2000 字内埋有隐蔽可验证伏笔" in skills["fanqie_short_hit"]["rules_markdown"]
+
+    # 2. #3 Comic onomatopoeia & elongated dash hard gate
+    base_good = (
+        "沈砚把粗陶茶碗搁在石桌上，指腹蹭过微凉的碗沿。\n\n"
+        "山门外的石阶微微发颤，檐下铜铃撞出一串急促的轻响。\n\n"
+        "“你——”来人话音卡在喉咙口，盯着院里那口冒热气的铁锅愣住了。\n\n"
+        "二徒弟端着木盆走出来，顺手把抹布搭在竹竿上，头也没抬。\n\n"
+    ) * 21 + "门外忽然传来一声极轻的叩门声，木门缝里塞进半张带着炭灰味的字条——字条背面画着半枚血印！"
+    q_clean = evaluate_chapter_quality({"chapter_no": 1, "title": "半张炭灰纸", "content": base_good}, {"mode": "serial"})
+    assert q_clean["onomatopoeia_hits"] == []
+    assert q_clean["level"] == "green"
+
+    bad_sfx = base_good + "\n\n轰隆————！！\n\n砰！砰！砰！\n\n剑气劈下，嗡——！地面裂开一道深缝。"
+    q_sfx = evaluate_chapter_quality({"chapter_no": 1, "title": "半张炭灰纸", "content": bad_sfx}, {"mode": "serial"})
+    assert q_sfx["level"] == "yellow"
+    assert len(q_sfx["onomatopoeia_hits"]) >= 3
+    assert any("漫画式拟声词" in iss for iss in q_sfx["issues"])
+
+    # 3. #4 Title implicit template dedup in batch-outlines & unit helper
+    bo_warn = client.post(
+        f"/api/agent/books/{bk_combat['book']['id']}/chapters/batch-outlines",
+        headers=writer_h,
+        json={
+            "chapters": [
+                {"chapter_no": 2, "title": "进山采药，顺手抓个奸细", "meme_density": "medium"},
+                {"chapter_no": 3, "title": "下山喝茶，顺手端了老巢", "meme_density": "light"},
+                {"chapter_no": 4, "title": "回峰睡大觉，竟吓跑长老", "meme_density": "heavy"},
+            ]
+        },
+    ).json()
+    assert bo_warn["ok"] is True
+    assert len(bo_warn["title_pattern_warnings"]) >= 2
+    assert any("逗号二分句" in w for w in bo_warn["title_pattern_warnings"])
+    assert any("顺手" in w for w in bo_warn["title_pattern_warnings"])
+    assert bo_warn["items"][0]["meme_density"] == "medium"
+
+    colon_and_long_warns = check_title_pattern_warnings(
+        ["第一场试炼：夜闯药田", "第二场试炼：巧破迷阵", "第三场试炼全员陷入绝境", "第四场试炼意外捡到密信", "第五场试炼幕后黑手现身"]
+    )
+    assert any("冒号" in w for w in colon_and_long_warns)
+    assert any("超过 8 字" in w for w in colon_and_long_warns)
+
+    # 4. #7 Pinned meme study endpoint + study_note writeback proxy + non-blocking used_meme_terms
+    captured_patch = {}
+
+    class _MockResp:
+        def __init__(self, payload, status_code=200):
+            self._payload = payload
+            self.status_code = status_code
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError("http error")
+
+        def json(self):
+            return self._payload
+
+    class _MockClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None, headers=None):
+            return _MockResp(
+                {
+                    "total": 1,
+                    "items": [
+                        {
+                            "id": 77,
+                            "term": "草台班子",
+                            "meaning": "表面高大上实则靠硬撑",
+                            "example_dialogue": "合着这大殿也是草台班子？",
+                            "study_note": "",
+                            "scene_tags": ["吐槽无语"],
+                            "genre_tags": ["全题材通用"],
+                            "is_pinned": True,
+                        }
+                    ],
+                }
+            )
+
+        def patch(self, url, json=None, headers=None):
+            captured_patch["url"] = url
+            captured_patch["json"] = json
+            return _MockResp({"ok": True, "item": {"id": 77, "term": "草台班子", "study_note": (json or {}).get("study_note", "")}})
+
+    monkeypatch.setattr(httpx, "Client", _MockClient)
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "https://meme.test", "api_key": "k", "curated_only": False})
+
+    pm = client.get(f"/api/agent/memes?pinned_only=true&limit=50&book_id={bk_combat['book']['id']}", headers=writer_h).json()
+    assert pm["source"] == "meme-kb"
+    assert pm["items"][0]["id"] == 77
+    assert pm["items"][0]["study_note"] == ""
+
+    sn = client.patch(
+        "/api/agent/memes/77/study-note",
+        headers=writer_h,
+        json={"study_note": "真实含义：内部松散\n最佳触发场景：看穿大佬底细"},
+    )
+    assert sn.status_code == 200
+    assert captured_patch["url"].endswith("/api/memes/77/study-note")
+    assert "内部松散" in sn.json()["item"]["study_note"]
+
+    # Non-blocking used_meme_terms: custom off-catalog meme does NOT block green/ready!
+    sub_free = client.post(
+        f"/api/agent/submit-chapter/{bk_combat['chapters'][0]['id']}",
+        headers=writer_h,
+        json={
+            "title": "半张炭灰纸",
+            "content": base_good,
+            "meme_density": "light",
+            "used_meme_terms": ["写手自创冷幽默梗"],
+            "status": "ready",
+        },
+    ).json()
+    assert sub_free["chapter"]["status"] == "ready"
+    assert sub_free["chapter"]["meme_density"] == "light"
+    assert sub_free["downgraded_to_draft"] is False
 
 
 

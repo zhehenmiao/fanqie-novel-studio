@@ -561,6 +561,13 @@
             <option value="-4">💢 -4 绝境</option>
             <option value="-5">💀 -5 极虐底谷</option>
           </select>
+          <select id="edMemeDensitySelect" onchange="quickSetChapterMemeDensity(this.value)" title="本章软梗浓度（由写手按情绪自主调节，不设硬性条数）" style="padding:3px 6px;font-size:11px">
+            <option value="">🎭 梗浓度:沿用全书</option>
+            <option value="none">⚪ 无梗正剧</option>
+            <option value="light">🟢 轻度点缀</option>
+            <option value="medium">🟡 中度自然</option>
+            <option value="heavy">🔥 重度沙雕</option>
+          </select>
           <button class="btn-sm" onclick="togglePacingPanel()">📈 心电图</button>
           <select id="edStatusSelect" onchange="quickSetChapterStatus(this.value)" style="padding:3px 7px;font-size:12px">
             <option value="outline">📝 细纲 (outline)</option>
@@ -818,11 +825,29 @@
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>玩梗浓度</label>
+              <label>⚔️ 全局规则轨道（combat_mode）</label>
+              <select id="bmCombatMode">
+                <option value="combat">⚔️ 有打斗战力系统（玄幻/修仙/末世/高武）</option>
+                <option value="non_combat">🧠 无打斗战力系统（职场/校园/怪谈/权谋/日常）</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>📉 情绪深谷底线（min_emotion）</label>
+              <select id="bmMinEmotion">
+                <option value="-2">轻喜爽文推荐（深谷 -1 ~ -2）</option>
+                <option value="-3">中度张力（深谷允许 -3）</option>
+                <option value="-4">怪谈/末世/权谋推荐（深谷 -3 ~ -4）</option>
+                <option value="-5">硬核暗黑（极端节点允许 -5）</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>全书总梗浓度（软浓度基调）</label>
               <select id="bmIntensity"></select>
             </div>
             <div class="form-group">
-              <label>全书热梗冷却（近 N 章不复读）</label>
+              <label>全书热梗冷却参考（章）</label>
               <input type="number" id="bmCooldown" min="0" max="100" value="15" />
             </div>
             <div class="form-group">
@@ -1505,10 +1530,17 @@
         return;
       }
       const stLabels = { outline: ['b-outline','细纲'], draft: ['b-draft','草稿'], ready: ['b-ready','待发'], published: ['b-published','已发'] };
+      const densBadgeMap = {
+        none: '<span class="badge b-outline" style="font-size:10px">⚪无梗</span>',
+        light: '<span class="badge" style="font-size:10px;background:#ECFDF5;color:#047857">🟢轻梗</span>',
+        medium: '<span class="badge" style="font-size:10px;background:#FEF9C3;color:#A16207">🟡中梗</span>',
+        heavy: '<span class="badge" style="font-size:10px;background:#FEE2E2;color:#B91C1C">🔥重梗</span>',
+      };
       list.innerHTML = state.chapters.map(c => {
         const [cls, txt] = stLabels[c.status] || ['b-outline', c.status];
         const q = c.quality_report || {};
         const qStr = q.score ? `· 质检${q.score}` : '';
+        const dBadge = c.meme_density && densBadgeMap[c.meme_density] ? densBadgeMap[c.meme_density] : '';
         return `
           <div class="ch-item ${c.id === state.activeChapterId ? 'active' : ''}" onclick="selectChapter(${c.id})">
             <div class="ch-item-top">
@@ -1517,7 +1549,7 @@
             </div>
             <div class="ch-item-sub">
               <span>${c.word_count || 0} 字 ${qStr}</span>
-              <span>${(c.used_meme_terms || []).length ? '🔥'+c.used_meme_terms.length+'梗' : ''}</span>
+              <span style="display:inline-flex;align-items:center;gap:4px">${dBadge}${(c.used_meme_terms || []).length ? '🔥'+c.used_meme_terms.length+'梗' : ''}</span>
             </div>
           </div>`;
       }).join('');
@@ -1547,6 +1579,8 @@
       document.getElementById('edContent').value = ch.content || '';
       document.getElementById('edStatusSelect').value = ch.status || 'outline';
       document.getElementById('edEmotionSelect').value = String(ch.emotion_score || 0);
+      const mdSel = document.getElementById('edMemeDensitySelect');
+      if (mdSel) mdSel.value = ch.meme_density || '';
 
       const stMap = { outline: ['b-outline','细纲'], draft: ['b-draft','草稿'], ready: ['b-ready','待发番茄'], published: ['b-published','已上传'] };
       const [sCls, sTxt] = stMap[ch.status] || ['b-outline', ch.status];
@@ -1854,6 +1888,7 @@
 
     async function saveCurrentChapter(silent = false) {
       if (!state.activeChapterId) return;
+      const mdSel = document.getElementById('edMemeDensitySelect');
       const payload = {
         title: document.getElementById('edTitle').value.trim(),
         scene_tags: Array.from(state.activeScenes),
@@ -1861,6 +1896,7 @@
         hook_plan: document.getElementById('edHook').value.trim(),
         content: document.getElementById('edContent').value,
         emotion_score: parseInt(document.getElementById('edEmotionSelect').value || '0', 10),
+        meme_density: mdSel ? mdSel.value : '',
       };
       const res = await api(`/api/chapters/${state.activeChapterId}`, { method: 'PATCH', body: JSON.stringify(payload) });
       if (res.item) {
@@ -1869,6 +1905,20 @@
         selectChapter(res.item.id);
       }
       if (!silent) showToast('章节已保存并重新质检');
+    }
+
+    async function quickSetChapterMemeDensity(val) {
+      if (!state.activeChapterId) return;
+      const res = await api(`/api/chapters/${state.activeChapterId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ meme_density: val || '' }),
+      });
+      if (res.item) {
+        const idx = state.chapters.findIndex(x => x.id === res.item.id);
+        if (idx !== -1) state.chapters[idx] = res.item;
+        renderBookSidebar();
+        showToast(`本章梗浓度已设为：${val || '沿用全书'}`);
+      }
     }
 
     async function quickSetEmotion(val) {
@@ -2730,7 +2780,9 @@
             <span>${esc(sk.name)}</span>
           </label>`).join('');
       }
-      document.getElementById('bmIntensity').value = b.meme_intensity || 'medium';
+      if (document.getElementById('bmCombatMode')) document.getElementById('bmCombatMode').value = b.combat_mode || 'combat';
+      if (document.getElementById('bmMinEmotion')) document.getElementById('bmMinEmotion').value = String(b.min_emotion ?? -2);
+      document.getElementById('bmIntensity').value = b.meme_density || (b.meme_intensity === 'off' ? 'none' : (b.meme_intensity || 'medium'));
       document.getElementById('bmCooldown').value = b.meme_cooldown_chapters ?? 15;
       document.getElementById('bmTargetWords').value = b.target_words_per_chapter || 2300;
       document.getElementById('bmMinWords').value = b.min_words_per_chapter || 0;
@@ -2769,6 +2821,9 @@
           status: document.getElementById('bmStatus').value,
           skill_preset_id: primarySkill,
           extra_skill_ids: extraSkills,
+          combat_mode: document.getElementById('bmCombatMode') ? document.getElementById('bmCombatMode').value : undefined,
+          min_emotion: document.getElementById('bmMinEmotion') ? parseInt(document.getElementById('bmMinEmotion').value, 10) : undefined,
+          meme_density: document.getElementById('bmIntensity').value,
           meme_intensity: document.getElementById('bmIntensity').value,
           meme_cooldown_chapters: parseInt(document.getElementById('bmCooldown').value || '15', 10),
           target_words_per_chapter: parseInt(document.getElementById('bmTargetWords').value || '2300', 10),

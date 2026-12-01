@@ -22,10 +22,15 @@ from app.config import (
     BANNED_OVERUSED_NAMES,
     BOOK_MODES,
     CHAPTER_SCENES,
+    COMBAT_MODES,
     COVER_STYLES,
     DEFAULT_GLOBAL_WRITING_RULES,
+    GLOBAL_COMBAT_TRACK_RULES,
+    GLOBAL_NON_COMBAT_TRACK_RULES,
+    MEME_DENSITY_LEVELS,
     MEME_INTENSITY_LEVELS,
     NOVEL_GENRES,
+    infer_default_combat_mode,
     now_iso,
     settings,
 )
@@ -99,11 +104,18 @@ from app.memory_daemon import (
     run_implicit_entity_recall,
     run_post_submit_maintenance,
 )
-from app.meme_bridge import fetch_memes_for_chapter, get_runtime_meme_kb_config, test_meme_kb_connection
+from app.meme_bridge import (
+    fetch_memes_for_chapter,
+    fetch_pinned_memes_for_agent,
+    get_runtime_meme_kb_config,
+    test_meme_kb_connection,
+    update_meme_study_note_via_bridge,
+)
 from app.writer import (
     analyze_pacing_and_foreshadows,
     apply_state_diff_to_db,
     build_chapter_writing_prompts,
+    check_title_pattern_warnings,
     deconstruct_reference_to_skill,
     deep_review_chapter,
     estimate_chapter_emotion,
@@ -406,12 +418,15 @@ def _get_global_writing_rules() -> str:
 def _compose_skill_rules(
     skill_preset_id: str,
     extra_skill_ids: Optional[List[str]] = None,
+    combat_mode: str = "combat",
 ) -> str:
-    """3-layer non-overwriting Skill composition: Global House Style + Primary Book Skill + Extra Stacked Skills."""
+    """4-layer non-overwriting Skill composition: Universal Global Rules + Dual-Track Global Rules + Primary Book Skill + Extra Stacked Skills."""
     parts: List[str] = []
     global_rules = _get_global_writing_rules()
     if global_rules:
         parts.append(global_rules)
+    track_rules = GLOBAL_COMBAT_TRACK_RULES if str(combat_mode or "combat").strip().lower() == "combat" else GLOBAL_NON_COMBAT_TRACK_RULES
+    parts.append(track_rules.strip())
 
     ordered_ids: List[str] = []
     for sid in [skill_preset_id, *(extra_skill_ids or [])]:
@@ -432,7 +447,10 @@ class BookWizardReq(BaseModel):
     mode: str = "serial"  # serial | short_story
     genre: str = "都市脑洞"
     skill_preset_id: str = "fanqie_brainhole"
+    combat_mode: Optional[str] = None
+    min_emotion: Optional[int] = Field(default=None, ge=-5, le=-1)
     meme_intensity: str = "medium"
+    meme_density: Optional[str] = None
     target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
     cover_style: str = "urban_neon"
 
@@ -443,7 +461,10 @@ class BookCreateReq(BaseModel):
     genre: str = "都市脑洞"
     skill_preset_id: str = "fanqie_brainhole"
     extra_skill_ids: List[str] = Field(default_factory=list)
+    combat_mode: Optional[str] = None
+    min_emotion: Optional[int] = Field(default=None, ge=-5, le=-1)
     meme_intensity: str = "medium"
+    meme_density: Optional[str] = None
     meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
     target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
     min_words_per_chapter: int = Field(default=0, ge=0, le=5000)
@@ -468,7 +489,10 @@ class BookUpdateReq(BaseModel):
     genre: Optional[str] = None
     skill_preset_id: Optional[str] = None
     extra_skill_ids: Optional[List[str]] = None
+    combat_mode: Optional[str] = None
+    min_emotion: Optional[int] = Field(default=None, ge=-5, le=-1)
     meme_intensity: Optional[str] = None
+    meme_density: Optional[str] = None
     meme_cooldown_chapters: Optional[int] = Field(default=None, ge=0, le=100)
     target_words_per_chapter: Optional[int] = Field(default=None, ge=1000, le=5000)
     min_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=5000)
@@ -571,6 +595,7 @@ class ChapterCreateReq(BaseModel):
     volume_title: str = "第一卷"
     title: str = Field(..., min_length=1, max_length=80)
     scene_tags: List[str] = Field(default_factory=list)
+    meme_density: Optional[str] = None
     outline: str = ""
     hook_plan: str = ""
     content: str = ""
@@ -581,6 +606,7 @@ class ChapterUpdateReq(BaseModel):
     volume_title: Optional[str] = None
     title: Optional[str] = None
     scene_tags: Optional[List[str]] = None
+    meme_density: Optional[str] = None
     outline: Optional[str] = None
     hook_plan: Optional[str] = None
     content: Optional[str] = None
@@ -709,7 +735,10 @@ class AgentBookInitReq(BaseModel):
     genre: str = "都市脑洞"
     skill_preset_id: str = "fanqie_brainhole"
     extra_skill_ids: List[str] = Field(default_factory=list)
+    combat_mode: Optional[str] = None
+    min_emotion: Optional[int] = Field(default=None, ge=-5, le=-1)
     meme_intensity: str = "medium"
+    meme_density: Optional[str] = None
     meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
     target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
     min_words_per_chapter: int = Field(default=0, ge=0, le=5000)
@@ -740,16 +769,21 @@ class DeconstructSkillReq(BaseModel):
     genre_hint: str = ""
 
 
+class MemeStudyNotePatchReq(BaseModel):
+    study_note: str = Field(default="", max_length=2000)
+
+
 class AgentSubmitChapterReq(BaseModel):
     title: Optional[str] = None
     content: str = Field(..., min_length=20)
+    meme_density: Optional[str] = None
     used_meme_terms: List[str] = Field(default_factory=list)
     summary: str = ""
     character_updates: List[Dict[str, Any]] = Field(default_factory=list)
     faction_updates: List[Dict[str, Any]] = Field(default_factory=list)
     new_foreshadows: List[Dict[str, Any]] = Field(default_factory=list)
     progressed_foreshadows: List[Any] = Field(default_factory=list)
-    resolved_foreshadows: List[str] = Field(default_factory=list)
+    resolved_foreshadows: List[Any] = Field(default_factory=list)
     timeline_event: Optional[Dict[str, Any]] = None
     timeline_events: List[Dict[str, Any]] = Field(default_factory=list)
     status: str = "draft"  # draft | ready
@@ -803,8 +837,10 @@ def meta():
     return {
         "book_modes": BOOK_MODES,
         "novel_genres": NOVEL_GENRES,
+        "combat_modes": COMBAT_MODES,
         "chapter_scenes": CHAPTER_SCENES,
         "meme_intensity_levels": MEME_INTENSITY_LEVELS,
+        "meme_density_levels": MEME_DENSITY_LEVELS,
         "cover_styles": COVER_STYLES,
         "skill_presets": list_skill_presets(),
         "auth_required": bool(settings.ADMIN_PASSWORD),
@@ -1015,13 +1051,14 @@ def init_book_wizard(req: BookWizardReq, bg: BackgroundTasks):
     """Async AI book launch wizard: creates book + Bible + characters + foreshadows + initial outlines + cover."""
 
     def _job() -> Dict[str, Any]:
-        skill_rules = _compose_skill_rules(req.skill_preset_id)
+        eff_cm = req.combat_mode or infer_default_combat_mode(req.genre)
+        skill_rules = _compose_skill_rules(req.skill_preset_id, combat_mode=eff_cm)
         bp = generate_book_blueprint(
             premise=req.premise,
             mode=req.mode,
             genre=req.genre,
             skill_rules=skill_rules,
-            meme_intensity=req.meme_intensity,
+            meme_intensity=req.meme_density or req.meme_intensity,
             target_words=req.target_words_per_chapter,
         )
         book = create_book(
@@ -1031,7 +1068,9 @@ def init_book_wizard(req: BookWizardReq, bg: BackgroundTasks):
                 "mode": req.mode,
                 "genre": req.genre,
                 "skill_preset_id": req.skill_preset_id,
-                "meme_intensity": req.meme_intensity,
+                "combat_mode": eff_cm,
+                "min_emotion": req.min_emotion,
+                "meme_density": req.meme_density or req.meme_intensity,
                 "target_words_per_chapter": req.target_words_per_chapter,
                 "blurb": bp.get("blurb") or "",
                 "tags": bp.get("tags") or [],
@@ -1273,7 +1312,9 @@ def expand_outlines(book_id: int, req: OutlineExpandReq, bg: BackgroundTasks):
         raise HTTPException(status_code=404, detail="未找到该书")
 
     def _job() -> Dict[str, Any]:
-        skill_rules = _compose_skill_rules(book["skill_preset_id"], book.get("extra_skill_ids"))
+        skill_rules = _compose_skill_rules(
+            book["skill_preset_id"], book.get("extra_skill_ids"), combat_mode=book.get("combat_mode", "combat")
+        )
         items = generate_next_outlines(
             book=book,
             chapters=list_chapters(book_id),
@@ -1411,7 +1452,9 @@ def write_chapter_job(chapter_id: int, req: ChapterWriteReq, bg: BackgroundTasks
         raise HTTPException(status_code=404, detail="未找到所属书籍")
 
     def _job() -> Dict[str, Any]:
-        skill_rules = _compose_skill_rules(book["skill_preset_id"], book.get("extra_skill_ids"))
+        skill_rules = _compose_skill_rules(
+            book["skill_preset_id"], book.get("extra_skill_ids"), combat_mode=book.get("combat_mode", "combat")
+        )
         chapters = list_chapters(book["id"])
         characters = list_characters(book["id"])
         foreshadows = list_foreshadows(book["id"])
@@ -1503,7 +1546,9 @@ def revise_chapter_job(chapter_id: int, req: ChapterReviseReq, bg: BackgroundTas
     labels = {"polish": "去 AI 味精修", "expand": "细节扩写", "hook": "强化章尾钩子"}
 
     def _job() -> Dict[str, Any]:
-        skill_rules = _compose_skill_rules(book.get("skill_preset_id", ""), book.get("extra_skill_ids"))
+        skill_rules = _compose_skill_rules(
+            book.get("skill_preset_id", ""), book.get("extra_skill_ids"), combat_mode=book.get("combat_mode", "combat")
+        )
         new_content = revise_chapter_content(
             book=book,
             chapter=ch,
@@ -1589,7 +1634,9 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
     if not book:
         raise HTTPException(status_code=404, detail="未找到所属书籍")
     extra_sids = book.get("extra_skill_ids") or []
-    skill_rules = _compose_skill_rules(book["skill_preset_id"], extra_sids)
+    skill_rules = _compose_skill_rules(
+        book["skill_preset_id"], extra_sids, combat_mode=book.get("combat_mode", "combat")
+    )
     chapters = list_chapters(book["id"])
     characters = list_characters(book["id"])
     foreshadows = list_foreshadows(book["id"])
@@ -1597,17 +1644,27 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
     factions = list_factions(book["id"])
     volumes = list_volumes(book["id"])
     memory_summaries = list_memory_summaries(book["id"])
-    meme_res = fetch_memes_for_chapter(
-        book_id=book["id"],
-        genre=book["genre"],
-        scene_tags=ch.get("scene_tags") or [],
-        query=meme_query,
-        cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
-        current_chapter_no=int(ch["chapter_no"]),
-        meme_intensity=str(book.get("meme_intensity") or "medium"),
-        planned_meme_terms=ch.get("planned_meme_terms") or [],
-        book_context_hint=f"{' '.join(book.get('tags') or [])} {book.get('premise') or ''}",
-    )
+    planned_terms = [str(t).strip() for t in (ch.get("planned_meme_terms") or []) if str(t).strip()]
+    if planned_terms or str(meme_query or "").strip():
+        meme_res = fetch_memes_for_chapter(
+            book_id=book["id"],
+            genre=book["genre"],
+            scene_tags=ch.get("scene_tags") or [],
+            query=meme_query,
+            cooldown_chapters=int(book.get("meme_cooldown_chapters", 15)),
+            current_chapter_no=int(ch["chapter_no"]),
+            meme_intensity=str(book.get("meme_intensity") or "medium"),
+            planned_meme_terms=planned_terms,
+            book_context_hint=f"{' '.join(book.get('tags') or [])} {book.get('premise') or ''}",
+        )
+    else:
+        # #7 Soft-density on-demand mode: do NOT auto-stuff 5~14 random memes into writing-pack!
+        meme_res = {
+            "source": "agent_on_demand",
+            "items": [],
+            "matrix_soft_cooled_count": 0,
+            "inflight_demoted_count": 0,
+        }
     prompts = build_chapter_writing_prompts(
         book=book,
         chapter=ch,
@@ -1648,6 +1705,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "overdue_foreshadows": pacing["overdue_foreshadows"],
         "memes": meme_res["items"],
         "meme_source": meme_res["source"],
+        "pinned_memes_endpoint": f"/api/agent/memes?pinned_only=true&limit=50&book_id={book['id']}",
         "matrix_soft_cooled_count": meme_res.get("matrix_soft_cooled_count", 0),
         "inflight_demoted_count": meme_res.get("inflight_demoted_count", 0),
         "banned_cliches": AI_WEBNOVEL_CLICHES,
@@ -1655,6 +1713,29 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "system_prompt": prompts["system_prompt"],
         "user_prompt": prompts["user_prompt"],
     }
+
+
+@app.get("/api/agent/memes", dependencies=[Depends(verify_read_auth)])
+def agent_list_pinned_memes(
+    pinned_only: bool = Query(default=True),
+    limit: int = Query(default=50, ge=1, le=100),
+    book_id: Optional[int] = Query(default=None),
+):
+    """#7 Lightweight read-only pinned-meme study endpoint for Writing Agents (zero hard blocking)."""
+    return fetch_pinned_memes_for_agent(pinned_only=pinned_only, limit=limit, book_id=book_id)
+
+
+@app.patch("/api/agent/memes/{meme_id}/study-note", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
+def agent_update_meme_study_note(meme_id: int, req: MemeStudyNotePatchReq):
+    """#7 Proxy Writing Agent's structured 4-line study_note writeback into meme-kb."""
+    try:
+        return update_meme_study_note_via_bridge(meme_id=meme_id, study_note=req.study_note)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"回写 meme-kb study_note 失败：{exc}")
 
 
 @app.post("/api/agent/books", dependencies=[Depends(require_writer_perm("writer.books_write"))])
@@ -1668,6 +1749,9 @@ def agent_create_book(req: AgentBookInitReq):
             "genre": req.genre,
             "skill_preset_id": req.skill_preset_id,
             "extra_skill_ids": req.extra_skill_ids,
+            "combat_mode": req.combat_mode,
+            "min_emotion": req.min_emotion,
+            "meme_density": req.meme_density or req.meme_intensity,
             "meme_intensity": req.meme_intensity,
             "meme_cooldown_chapters": req.meme_cooldown_chapters,
             "target_words_per_chapter": req.target_words_per_chapter,
@@ -1860,6 +1944,8 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         "emotion_note": req.emotion_note.strip() if req.emotion_note.strip() else None,
         "status": effective_status,
     }
+    if req.meme_density is not None:
+        ch_update_payload["meme_density"] = req.meme_density
     if effective_status == "ready":
         ch_update_payload["locked_for_edit"] = False
     updated = update_chapter(chapter_id, ch_update_payload) or ch
@@ -1974,6 +2060,7 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         "summary": summary,
         "chapter": updated,
         "quality_report": qr,
+        "title_pattern_warnings": qr.get("title_pattern_warnings") or [],
         "downgraded_to_draft": downgraded_to_draft,
         "state_deferred": bool(has_agent_diff and not should_apply_state),
         "state_applied": applied,
@@ -1984,12 +2071,26 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
 
 @app.post("/api/agent/books/{book_id}/chapters/batch-outlines", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
 def agent_batch_upsert_outlines(book_id: int, req: AgentBatchOutlinesReq):
-    """Allow Server Writing Agent to directly upload/update planned chapter outlines."""
+    """Allow Server Writing Agent to directly upload/update planned chapter outlines with #4 title pattern dedup."""
     if not get_book(book_id):
         raise HTTPException(status_code=404, detail="未找到该书")
+    existing_chs = list_chapters(book_id)
+    min_new_no = min(int(c.chapter_no) for c in req.chapters)
+    prior_titles = [
+        str(c.get("title") or "")
+        for c in sorted(existing_chs, key=lambda x: int(x.get("chapter_no") or 0))
+        if int(c.get("chapter_no") or 0) < min_new_no
+    ][-9:]
+    batch_titles = [str(c.title or "") for c in sorted(req.chapters, key=lambda x: int(x.chapter_no))]
+    title_pattern_warnings = check_title_pattern_warnings(prior_titles, batch_titles)
     saved = [upsert_chapter(book_id, {**c.model_dump(), "status": "outline"}) for c in req.chapters]
     add_task_log("agent_batch_outlines", "success", f"[Server Agent] 写入 {len(saved)} 章细纲")
-    return {"ok": True, "count": len(saved), "items": saved}
+    return {
+        "ok": True,
+        "count": len(saved),
+        "items": saved,
+        "title_pattern_warnings": title_pattern_warnings,
+    }
 
 
 # ---------- Export (TXT / ZIP) & Fanqie Publishing Agent Queue API ----------

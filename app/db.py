@@ -17,7 +17,19 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from app.config import DEFAULT_SKILL_PRESETS, normalize_scene_tags, now_iso, settings, shanghai_today
+from app.config import (
+    DEFAULT_SKILL_PRESETS,
+    VALID_COMBAT_MODES,
+    VALID_MEME_DENSITIES,
+    density_to_legacy_intensity,
+    infer_default_combat_mode,
+    infer_default_min_emotion,
+    normalize_meme_density,
+    normalize_scene_tags,
+    now_iso,
+    settings,
+    shanghai_today,
+)
 
 
 @contextmanager
@@ -299,6 +311,8 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE chapters ADD COLUMN memory_synced_hash TEXT NOT NULL DEFAULT ''")
         if "planned_meme_terms" not in ch_cols:
             conn.execute("ALTER TABLE chapters ADD COLUMN planned_meme_terms TEXT NOT NULL DEFAULT '[]'")
+        if "meme_density" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN meme_density TEXT NOT NULL DEFAULT ''")
 
         bk_cols = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
         if "priority" not in bk_cols:
@@ -319,6 +333,19 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE books ADD COLUMN style_anchor TEXT NOT NULL DEFAULT ''")
         if "signing_target_words" not in bk_cols:
             conn.execute("ALTER TABLE books ADD COLUMN signing_target_words INTEGER NOT NULL DEFAULT 150000")
+        added_combat_mode = "combat_mode" not in bk_cols
+        added_min_emotion = "min_emotion" not in bk_cols
+        if added_combat_mode:
+            conn.execute("ALTER TABLE books ADD COLUMN combat_mode TEXT NOT NULL DEFAULT ''")
+        if added_min_emotion:
+            conn.execute("ALTER TABLE books ADD COLUMN min_emotion INTEGER NOT NULL DEFAULT -2")
+        if added_combat_mode or added_min_emotion:
+            for br in conn.execute("SELECT id, genre, combat_mode FROM books").fetchall():
+                g = str(br["genre"] or "")
+                if added_combat_mode and not str(br["combat_mode"] or "").strip():
+                    conn.execute("UPDATE books SET combat_mode = ? WHERE id = ?", (infer_default_combat_mode(g), int(br["id"])))
+                if added_min_emotion:
+                    conn.execute("UPDATE books SET min_emotion = ? WHERE id = ?", (infer_default_min_emotion(g), int(br["id"])))
 
         char_cols = {r[1] for r in conn.execute("PRAGMA table_info(characters)").fetchall()}
         added_char_tier = "tier" not in char_cols
@@ -554,36 +581,52 @@ def _book_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["max_words_per_chapter"] = int(d.get("max_words_per_chapter") or 0)
     d["signing_target_words"] = int(d.get("signing_target_words") or 150000)
     d["style_anchor"] = str(d.get("style_anchor") or "")
+    cm = str(d.get("combat_mode") or "").strip().lower()
+    d["combat_mode"] = cm if cm in VALID_COMBAT_MODES else infer_default_combat_mode(str(d.get("genre") or ""))
+    raw_me = d.get("min_emotion")
+    d["min_emotion"] = max(-5, min(-1, int(raw_me))) if raw_me is not None else infer_default_min_emotion(str(d.get("genre") or ""))
+    density = normalize_meme_density(d.get("meme_intensity"), default="medium")
+    d["meme_density"] = density
+    d["meme_intensity"] = density_to_legacy_intensity(density)
     return d
 
 
 def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     ts = now_iso()
     extra_skills = [str(x).strip() for x in (data.get("extra_skill_ids") or []) if str(x).strip()][:5]
+    genre_val = str(data.get("genre") or "都市脑洞")
+    raw_cm = str(data.get("combat_mode") or "").strip().lower()
+    cm_val = raw_cm if raw_cm in VALID_COMBAT_MODES else infer_default_combat_mode(genre_val)
+    raw_me = data.get("min_emotion")
+    me_val = max(-5, min(-1, int(raw_me))) if raw_me is not None else infer_default_min_emotion(genre_val)
+    raw_dens = data.get("meme_density") if data.get("meme_density") is not None else data.get("meme_intensity")
+    dens_val = normalize_meme_density(raw_dens, default="medium")
     with get_conn(db_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO books (
                 title, alt_titles, mode, genre, skill_preset_id, extra_skill_ids, meme_intensity,
                 meme_cooldown_chapters, target_words_per_chapter, min_words_per_chapter, max_words_per_chapter,
-                signing_target_words, blurb, tags, premise, story_bible, style_anchor, golden_three_eval, cover_url, cover_style,
+                signing_target_words, combat_mode, min_emotion, blurb, tags, premise, story_bible, style_anchor, golden_three_eval, cover_url, cover_style,
                 status, priority, daily_target_chapters, min_buffer_chapters, paused,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(data.get("title") or "未命名新作").strip()[:60],
                 json.dumps(data.get("alt_titles") or [], ensure_ascii=False),
                 str(data.get("mode") or "serial"),
-                str(data.get("genre") or "都市脑洞"),
+                genre_val,
                 str(data.get("skill_preset_id") or "fanqie_brainhole"),
                 json.dumps(extra_skills, ensure_ascii=False),
-                str(data.get("meme_intensity") or "medium"),
+                density_to_legacy_intensity(dens_val),
                 max(0, min(100, int(data.get("meme_cooldown_chapters", 15)))),
                 max(800, min(8000, int(data.get("target_words_per_chapter", 2300)))),
                 max(0, min(8000, int(data.get("min_words_per_chapter", 0)))),
                 max(0, min(10000, int(data.get("max_words_per_chapter", 0)))),
                 max(10000, min(1000000, int(data.get("signing_target_words", 150000)))),
+                cm_val,
+                me_val,
                 str(data.get("blurb") or "").strip(),
                 json.dumps(data.get("tags") or [], ensure_ascii=False),
                 str(data.get("premise") or "").strip(),
@@ -668,10 +711,20 @@ def update_book(book_id: int, patch: Dict[str, Any], db_path: Optional[str] = No
         else:
             norm["status"] = "writing"
 
+    if "meme_density" in norm and norm["meme_density"] is not None:
+        norm["meme_intensity"] = density_to_legacy_intensity(norm["meme_density"])
+    elif "meme_intensity" in norm and norm["meme_intensity"] is not None:
+        norm["meme_intensity"] = density_to_legacy_intensity(norm["meme_intensity"])
+    if "combat_mode" in norm and norm["combat_mode"] is not None:
+        cm_in = str(norm["combat_mode"]).strip().lower()
+        norm["combat_mode"] = cm_in if cm_in in VALID_COMBAT_MODES else None
+    if "min_emotion" in norm and norm["min_emotion"] is not None:
+        norm["min_emotion"] = max(-5, min(-1, int(norm["min_emotion"])))
+
     allowed = {
         "title", "alt_titles", "mode", "genre", "skill_preset_id", "extra_skill_ids", "meme_intensity",
         "meme_cooldown_chapters", "target_words_per_chapter", "min_words_per_chapter", "max_words_per_chapter",
-        "signing_target_words", "blurb", "tags", "premise", "story_bible", "style_anchor", "golden_three_eval",
+        "signing_target_words", "combat_mode", "min_emotion", "blurb", "tags", "premise", "story_bible", "style_anchor", "golden_three_eval",
         "cover_url", "cover_style", "status", "priority", "daily_target_chapters", "min_buffer_chapters", "paused",
     }
     sets: List[str] = []
@@ -1739,6 +1792,8 @@ def _chapter_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["publish_error"] = str(d.get("publish_error") or "")
     d["publish_attempts"] = int(d.get("publish_attempts") or 0)
     d["memory_synced_hash"] = str(d.get("memory_synced_hash") or "")
+    raw_cd = str(d.get("meme_density") or "").strip().lower()
+    d["meme_density"] = normalize_meme_density(raw_cd, default="") if raw_cd else ""
     return d
 
 
@@ -1789,6 +1844,8 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
         if existing:
             raw_scenes = data.get("scene_tags") if data.get("scene_tags") is not None else _json_loads(existing["scene_tags"], [])
             norm_scenes = normalize_scene_tags(raw_scenes, max_tags=3)
+            raw_md = str(data.get("meme_density") or "").strip().lower()
+            md_val = normalize_meme_density(raw_md, default="") if raw_md else ""
             conn.execute(
                 """
                 UPDATE chapters
@@ -1798,6 +1855,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                     scene_tags = ?,
                     outline = ?,
                     hook_plan = ?,
+                    meme_density = CASE WHEN ? != '' THEN ? ELSE meme_density END,
                     content = CASE WHEN ? != '' THEN ? ELSE content END,
                     word_count = CASE WHEN ? != '' THEN ? ELSE word_count END,
                     summary = CASE WHEN ? != '' THEN ? ELSE summary END,
@@ -1812,6 +1870,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                     json.dumps(norm_scenes, ensure_ascii=False),
                     str(data.get("outline") or existing["outline"]).strip(),
                     str(data.get("hook_plan") or existing["hook_plan"]).strip(),
+                    md_val, md_val,
                     content, content,
                     content, word_count,
                     str(data.get("summary") or ""), str(data.get("summary") or ""),
@@ -1825,13 +1884,15 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
             return _chapter_row(row)
 
         norm_scenes_new = normalize_scene_tags(data.get("scene_tags") or [], max_tags=3)
+        raw_md_new = str(data.get("meme_density") or "").strip().lower()
+        md_new = normalize_meme_density(raw_md_new, default="") if raw_md_new else ""
         cur = conn.execute(
             """
             INSERT INTO chapters (
                 book_id, volume_no, volume_title, chapter_no, title, scene_tags,
-                outline, hook_plan, content, summary, word_count, used_meme_terms,
+                outline, hook_plan, meme_density, content, summary, word_count, used_meme_terms,
                 state_diff, quality_report, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 book_id,
@@ -1842,6 +1903,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                 json.dumps(norm_scenes_new, ensure_ascii=False),
                 str(data.get("outline") or "").strip(),
                 str(data.get("hook_plan") or "").strip(),
+                md_new,
                 content,
                 str(data.get("summary") or "").strip(),
                 word_count,
@@ -1861,7 +1923,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
 def update_chapter(chapter_id: int, patch: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     allowed = {
         "volume_no", "volume_title", "chapter_no", "title", "scene_tags",
-        "outline", "hook_plan", "content", "summary", "planned_meme_terms", "used_meme_terms",
+        "outline", "hook_plan", "meme_density", "content", "summary", "planned_meme_terms", "used_meme_terms",
         "state_diff", "quality_report", "deep_review", "ai_audit_json",
         "status", "published_at", "published_url",
         "emotion_score", "emotion_note",
@@ -1873,6 +1935,9 @@ def update_chapter(chapter_id: int, patch: Dict[str, Any], db_path: Optional[str
             continue
         if k == "scene_tags":
             v = json.dumps(normalize_scene_tags(v, max_tags=3), ensure_ascii=False)
+        elif k == "meme_density":
+            raw_d = str(v).strip().lower()
+            v = normalize_meme_density(raw_d, default="") if raw_d else ""
         elif k in ("planned_meme_terms", "used_meme_terms", "state_diff", "quality_report", "deep_review", "ai_audit_json"):
             v = json.dumps(v, ensure_ascii=False)
         elif k == "emotion_score":
@@ -1904,6 +1969,23 @@ def update_chapter(chapter_id: int, patch: Dict[str, Any], db_path: Optional[str
 def delete_chapter(chapter_id: int, db_path: Optional[str] = None) -> bool:
     with get_conn(db_path) as conn:
         return conn.execute("DELETE FROM chapters WHERE id = ?", (chapter_id,)).rowcount > 0
+
+
+def get_book_meme_last_used_chapters(book_id: int, db_path: Optional[str] = None) -> Dict[str, int]:
+    """Return {term: latest_chapter_no} reference map for a book (advisory only, never blocks)."""
+    out: Dict[str, int] = {}
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT chapter_no, used_meme_terms FROM chapters WHERE book_id = ? AND used_meme_terms != '[]' ORDER BY chapter_no ASC",
+            (book_id,),
+        ).fetchall()
+        for r in rows:
+            ch_no = int(r["chapter_no"] or 0)
+            for term in _json_loads(r["used_meme_terms"], []):
+                t = str(term or "").strip()
+                if t:
+                    out[t] = max(out.get(t, 0), ch_no)
+    return out
 
 
 def get_book_recent_used_memes(

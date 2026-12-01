@@ -15,7 +15,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import httpx
 
 from app.config import GENRE_TO_MEME_GENRE, normalize_scene_tags, settings
-from app.db import get_all_app_settings, get_book_recent_used_memes, get_matrix_recent_used_memes
+from app.db import (
+    get_all_app_settings,
+    get_book_meme_last_used_chapters,
+    get_book_recent_used_memes,
+    get_matrix_recent_used_memes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -523,3 +528,95 @@ def fetch_memes_for_chapter(
         "min_pool_target": min_pool,
         "items": picked,
     }
+
+
+def fetch_pinned_memes_for_agent(
+    pinned_only: bool = True,
+    limit: int = 50,
+    book_id: Optional[int] = None,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Lightweight read-only endpoint helper for Writing Agents to study author-pinned memes & study_notes."""
+    cfg = get_runtime_meme_kb_config(db_path=db_path)
+    last_used_map = get_book_meme_last_used_chapters(book_id, db_path=db_path) if book_id else {}
+    lim = max(1, min(100, int(limit or 50)))
+    raw_items: List[Dict[str, Any]] = []
+    source = "fallback"
+
+    if cfg["url"]:
+        try:
+            params: Dict[str, Any] = {"limit": lim, "sort_by": "heat"}
+            if pinned_only:
+                params["pinned_only"] = "true"
+            else:
+                params["novel_usable"] = 1
+            with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+                r = client.get(f"{cfg['url']}/api/memes", params=params, headers=_headers(cfg["api_key"]))
+                if r.status_code == 200:
+                    data = r.json()
+                    raw_items = list(data.get("items") or [])
+                    source = "meme-kb"
+        except Exception as exc:
+            logger.warning("fetch_pinned_memes_for_agent fallback due to error: %s", exc)
+
+    if source == "fallback":
+        raw_items = [
+            {**m, "id": idx, "is_pinned": True, "study_note": ""}
+            for idx, m in enumerate(FALLBACK_MEMES[:lim], 1)
+        ]
+
+    out_items: List[Dict[str, Any]] = []
+    for m in raw_items[:lim]:
+        term = str(m.get("term") or "").strip()
+        if not term:
+            continue
+        ex_txt = str(m.get("example_dialogue") or m.get("example") or "").strip()
+        study_note = str(m.get("study_note") or "").strip()
+        scenes = list(m.get("scene_tags") or [])
+        genres = list(m.get("genre_tags") or [])
+        usage_tip = " / ".join(x for x in (",".join(scenes[:3]), ",".join(genres[:3])) if x)
+        out_items.append(
+            {
+                "id": int(m.get("id") or 0),
+                "term": term,
+                "meaning": str(m.get("meaning") or "").strip(),
+                "example": ex_txt,
+                "example_dialogue": ex_txt,
+                "study_note": study_note,
+                "usage_tip": usage_tip,
+                "scene_tags": scenes,
+                "genre_tags": genres,
+                "is_pinned": bool(m.get("is_pinned", pinned_only)),
+                "last_used_chapter": last_used_map.get(term),
+            }
+        )
+    return {
+        "ok": True,
+        "source": source,
+        "pinned_only": bool(pinned_only),
+        "total": len(out_items),
+        "items": out_items,
+    }
+
+
+def update_meme_study_note_via_bridge(
+    meme_id: int,
+    study_note: str,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Proxy study_note writeback from Writing Agent -> meme-kb."""
+    cfg = get_runtime_meme_kb_config(db_path=db_path)
+    if not cfg["url"]:
+        raise ValueError("未配置 meme-kb 地址，无法回写 study_note")
+    with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+        r = client.patch(
+            f"{cfg['url']}/api/memes/{int(meme_id)}/study-note",
+            json={"study_note": str(study_note or "").strip()[:2000]},
+            headers=_headers(cfg["api_key"]),
+        )
+        if r.status_code == 404:
+            raise LookupError("meme-kb 中未找到该热梗 ID")
+        if r.status_code == 401:
+            raise PermissionError("meme-kb 鉴权失败，请检查系统设置里的 meme-kb API Key")
+        r.raise_for_status()
+        return r.json()

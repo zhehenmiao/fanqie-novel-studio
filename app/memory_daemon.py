@@ -236,6 +236,12 @@ def run_post_submit_maintenance(
             ]
             already_list = [str(x).strip() for x in (agent_already_updated_chars or []) if str(x).strip()]
 
+            combat_mode = str(book.get("combat_mode") or "combat").strip().lower()
+            track_audit_hint = (
+                "【有打斗战力轨（combat）重点审计】检查是否出现跨大境界零代价轻松秒杀多名强敌、单方面无脑碾压清屏、战斗缺乏紧迫感，或主角因金手指自大张扬装逼 OOC（命中写入 ooc_notes 或 continuity_issues）。"
+                if combat_mode == "combat"
+                else "【无打斗智斗轨（non_combat）重点审计】检查是否出现金手指一键躺赢无博弈、反派强行降智送脸，或主角因金手指张扬自傲 OOC（命中写入 ooc_notes）。"
+            )
             sys_p = (
                 "你是番茄长篇网文的后端「记忆管家 + 质检总编」。请通读本章正文并对照既有档案，输出严格 JSON：\n"
                 "{\n"
@@ -254,12 +260,13 @@ def run_post_submit_maintenance(
                 '    "continuity_issues": ["死人复活/数值矛盾/设定吃书，无则空数组"],\n'
                 '    "spoiler_risks": ["提前剧透了未揭晓幕后真相，无则空数组"],\n'
                 '    "compliance_warnings": ["番茄敏感涉政低俗风险，无则空数组"],\n'
-                '    "ooc_notes": ["主角或核心角色明显人设崩塌，无则空数组"]\n'
+                '    "ooc_notes": ["主角或核心角色明显人设崩塌/自大张扬/无脑碾压，无则空数组"]\n'
                 "  }\n"
                 "}\n"
                 "严禁把路人甲/保安/服务员/黑衣人等泛称龙套加入 character_updates；仅提取真正有姓名且有状态变化的角色。\n"
                 "【亲密度/关系值铁律】1) 严禁给「主角/男主」本人输出 affinity_delta / affinity_stage（恒填 0 与空字符串）；"
-                "2) 对于档案中 affinity == -1（未开启追踪）的普通配角或反派，默认保持 affinity_delta: 0 与空 affinity_stage，不自动新开亲密度条；仅对已有亲密度（affinity >= 0）或明确标注为女主/核心羁绊的角色才输出关系增减。"
+                "2) 对于档案中 affinity == -1（未开启追踪）的普通配角或反派，默认保持 affinity_delta: 0 与空 affinity_stage，不自动新开亲密度条；仅对已有亲密度（affinity >= 0）或明确标注为女主/核心羁绊的角色才输出关系增减。\n"
+                + track_audit_hint
             )
             user_p = (
                 f"【书名】《{book['title']}》第{ch_no}章《{ch['title']}》\n"

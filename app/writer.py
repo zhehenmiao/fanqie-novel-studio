@@ -18,12 +18,17 @@ from app.config import (
     BANNED_OVERUSED_NAMES,
     BOOK_MODES,
     CHAPTER_SCENES,
+    COMIC_ONOMATOPOEIA_LINE_PATTERN,
     CROSS_CHAPTER_HOOK_PATTERNS,
     CROSS_CHAPTER_TICS,
+    ELONGATED_DASH_PATTERN,
     FANQIE_SENSITIVE_PATTERNS,
     MEME_INTENSITY_MAP,
+    ONOMATOPOEIA_DASH_PATTERN,
     PROMPT_MEME_MAX_BY_INTENSITY,
     RECALL_ALIAS_STOPWORDS,
+    REPEATED_BANG_SFX_PATTERN,
+    normalize_meme_density,
     settings,
 )
 from app.db import (
@@ -310,13 +315,100 @@ def analyze_pacing_and_foreshadows(
     }
 
 
+_RE_COMIC_SFX_LINE = re.compile(COMIC_ONOMATOPOEIA_LINE_PATTERN)
+_RE_ELONGATED_DASH = re.compile(ELONGATED_DASH_PATTERN)
+_RE_SFX_DASH = re.compile(ONOMATOPOEIA_DASH_PATTERN)
+_RE_REPEAT_BANG_SFX = re.compile(REPEATED_BANG_SFX_PATTERN)
+
+
+def detect_comic_onomatopoeia(content: str) -> List[Dict[str, Any]]:
+    """#3 Hard Gate: pinpoint standalone comic sound-effect lines, 3+ em-dashes, SFX+dash & repeated bang SFX."""
+    hits: List[Dict[str, Any]] = []
+    paras = [p.strip() for p in str(content or "").split("\n") if p.strip()]
+    for idx, p in enumerate(paras, 1):
+        if _RE_COMIC_SFX_LINE.match(p):
+            hits.append({"para_no": idx, "kind": "standalone_sfx", "match": p[:24], "preview": p[:32]})
+            continue
+        m_dash = _RE_ELONGATED_DASH.search(p)
+        if m_dash:
+            hits.append({"para_no": idx, "kind": "elongated_dash", "match": m_dash.group(0)[:16], "preview": p[:32]})
+            continue
+        m_sfx_dash = _RE_SFX_DASH.search(p)
+        if m_sfx_dash:
+            hits.append({"para_no": idx, "kind": "sfx_dash", "match": m_sfx_dash.group(0)[:16], "preview": p[:32]})
+            continue
+        m_bang = _RE_REPEAT_BANG_SFX.search(p)
+        if m_bang:
+            hits.append({"para_no": idx, "kind": "repeated_bang_sfx", "match": m_bang.group(0)[:20], "preview": p[:32]})
+    return hits
+
+
+def _clean_chapter_title_text(title: str) -> str:
+    t = str(title or "").strip()
+    t = re.sub(r"^第\s*[0-9一二三四五六七八九十百千零〇两]+\s*章[\s：:·\-—]*", "", t).strip()
+    return t
+
+
+def check_title_pattern_warnings(
+    recent_titles: List[str],
+    candidate_titles: Optional[List[str]] = None,
+) -> List[str]:
+    """#4 Detect implicit title template repetition across the trailing 10-chapter window."""
+    seq = [_clean_chapter_title_text(t) for t in (recent_titles or []) if _clean_chapter_title_text(t)]
+    if candidate_titles:
+        seq.extend([_clean_chapter_title_text(t) for t in candidate_titles if _clean_chapter_title_text(t)])
+    window = seq[-10:]
+    if len(window) < 2:
+        return []
+
+    warnings: List[str] = []
+
+    def _max_streak(pred) -> int:
+        best = cur = 0
+        for item in window:
+            if pred(item):
+                cur += 1
+                best = max(best, cur)
+            else:
+                cur = 0
+        return best
+
+    # 1. Comma split (X，Y): >=3 consecutive OR >40% in last 10 (when >=5 titles)
+    is_comma = lambda s: ("，" in s) or ("," in s)
+    comma_streak = _max_streak(is_comma)
+    comma_cnt = sum(1 for s in window if is_comma(s))
+    if comma_streak >= 3:
+        warnings.append(f"标题句式模板化：连续 {comma_streak} 章使用逗号二分句（X，Y），建议穿插 4~6 字短钩子或人物原话金句")
+    elif len(window) >= 5 and (comma_cnt / len(window)) > 0.40:
+        warnings.append(f"标题句式偏单一：近 {len(window)} 章有 {comma_cnt} 章为逗号二分句（占比 {int(comma_cnt * 100 / len(window))}% > 40%），请轮换短钩子/动作白描")
+
+    # 2. High-frequency connectors (和/与/顺手/竟): >=2 consecutive
+    for kw in ("顺手", "竟", "和", "与"):
+        st = _max_streak(lambda s, k=kw: k in s)
+        if st >= 2:
+            warnings.append(f"标题高频连接词重复：连续 {st} 章包含「{kw}」，请换用干脆动词或反差短句")
+            break
+
+    # 3. Colon structure (X：Y): >=2 consecutive
+    colon_streak = _max_streak(lambda s: ("：" in s) or (":" in s))
+    if colon_streak >= 2:
+        warnings.append(f"标题冒号结构重复：连续 {colon_streak} 章使用「X：Y」冒号式标题，请改换自然短句")
+
+    # 4. >=5 consecutive long titles (>8 chars) lacking 4-6 char short hooks
+    long_streak = _max_streak(lambda s: len(s) > 8)
+    if long_streak >= 5:
+        warnings.append(f"标题节奏偏长：连续 {long_streak} 章均超过 8 字，缺少 4~6 字反差短钩子调节点击节奏")
+
+    return warnings
+
+
 def evaluate_chapter_quality(
     chapter: Dict[str, Any],
     book: Dict[str, Any],
     recent_chapters: Optional[List[Dict[str, Any]]] = None,
     known_character_names: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Audit chapter prose with per-book strict word bounds, pinpoint paragraph diagnostics & meme verification."""
+    """Audit chapter prose with per-book strict word bounds, pinpoint paragraph diagnostics & comic-SFX gate."""
     content = str(chapter.get("content") or "").strip()
     wc = count_chinese_words(content)
     mode_id = str(book.get("mode") or "serial")
@@ -342,6 +434,7 @@ def evaluate_chapter_quality(
             "word_bounds": {"min": min_w, "max": max_w, "target": target_w},
             "ai_cliches_found": [],
             "cliche_hits": [],
+            "onomatopoeia_hits": [],
             "long_paragraphs": [],
             "monotone_starts": [],
             "monotone_runs": [],
@@ -349,6 +442,7 @@ def evaluate_chapter_quality(
             "banned_names_found": [],
             "unverified_memes": [],
             "hook_warnings": [],
+            "title_pattern_warnings": [],
             "issues": ["尚未生成正文"],
         }
 
@@ -448,7 +542,14 @@ def evaluate_chapter_quality(
         issues.append(f"检测到菜市场撞车角色名：{'、'.join(banned_names_found[:4])}，建议换更有辨识度的名字")
         score -= 10
 
-    # 7. Verify declared used_meme_terms actually appear in prose (prevents fake cooldown padding)
+    # 6.5. #3 Hard Gate: Comic-style standalone onomatopoeia & elongated dashes (———+)
+    onomatopoeia_hits = detect_comic_onomatopoeia(content)
+    if onomatopoeia_hits:
+        ono_hint = "、".join(f"第{h['para_no']}段「{h['match']}」" for h in onomatopoeia_hits[:4])
+        issues.append(f"检测到 {len(onomatopoeia_hits)} 处漫画式拟声词/拖长破折号（{ono_hint}），请改用具体物理冲击与动作细节描写")
+        score -= min(24, len(onomatopoeia_hits) * 8)
+
+    # 7. Advisory record check on used_meme_terms (#7: NEVER blocks or deducts score — frees writer creativity!)
     declared_memes = [str(t).strip() for t in (chapter.get("used_meme_terms") or []) if str(t).strip()]
     unverified_memes: List[str] = []
     content_compact = re.sub(r"[\s，。！？、,.!?:：“”\"'（）()—…-]", "", content).lower()
@@ -456,9 +557,6 @@ def evaluate_chapter_quality(
         t_compact = re.sub(r"[\s，。！？、,.!?:：“”\"'（）()—…-]", "", term).lower()
         if t_compact and t_compact not in content_compact:
             unverified_memes.append(term)
-    if unverified_memes:
-        issues.append(f"申报的 used_meme_terms 未在正文中出现：{'、'.join(unverified_memes[:4])}，请核实后如实填写")
-        score -= 6
 
     # 8. Compliance guardrail
     sens = [w for w in FANQIE_SENSITIVE_PATTERNS if w in content]
@@ -491,6 +589,15 @@ def evaluate_chapter_quality(
                         f"近 {prev_hits + 1} 章章尾均出现「{pat['label']}」，建议下章改用反转台词、悬念物件或人物微表情断章以保持新鲜感"
                     )
 
+    # 11. #4 Implicit title pattern repetition check (trailing 10 chapters)
+    prev_titles = [
+        str(rc.get("title") or "")
+        for rc in sorted((recent_chapters or []), key=lambda x: int(x.get("chapter_no") or 0))
+        if int(rc.get("chapter_no") or 0) < cur_ch_no and str(rc.get("title") or "").strip()
+    ][-9:]
+    cur_title = str(chapter.get("title") or "").strip()
+    title_pattern_warnings = check_title_pattern_warnings(prev_titles, [cur_title] if cur_title else [])
+
     score = max(0, score)
     level = "red" if sens else ("green" if score >= 85 and not issues else "yellow")
     return {
@@ -500,6 +607,7 @@ def evaluate_chapter_quality(
         "word_bounds": {"min": min_w, "max": max_w, "target": target_w},
         "ai_cliches_found": cliches[:10],
         "cliche_hits": cliche_hits[:10],
+        "onomatopoeia_hits": onomatopoeia_hits[:10],
         "long_paragraphs": long_paragraphs[:10],
         "monotone_starts": monotone_starts[:4],
         "monotone_runs": monotone_runs[:6],
@@ -507,6 +615,7 @@ def evaluate_chapter_quality(
         "banned_names_found": banned_names_found[:6],
         "unverified_memes": unverified_memes[:6],
         "hook_warnings": hook_warnings[:4],
+        "title_pattern_warnings": title_pattern_warnings[:4],
         "issues": issues,
     }
 
@@ -1112,16 +1221,18 @@ def generate_next_outlines(
 {skill_rules}
 
 要求：
-1. 节奏紧凑、爽点递进（每章至少 1 个小爽点/情绪起伏，每 5~8 章安排一次大高潮）。
-2. 自然推进或回收「未回收伏笔账本」里的线索，绝不吃书。
-3. 仅输出合法 JSON 数组，每个元素格式：
+1. 节奏紧凑、真实压迫与智斗反转递进（每 5~8 章安排一次大高潮；负分受压章必须体现真实危机与被动处境，禁止“假负分+一招清屏”）。
+2. 自然推进或回收「未回收伏笔账本」里的线索，绝不吃书；重要新盟友或强敌优先提前 5~20 章埋暗线伏笔（匿名助力/背后截胡/极小信物特征），后期高能揭晓身份回收。
+3. 标题句式严禁模板化：轮换使用「4~6字反差短钩子 / 人物原话金句 / 干脆动作白描」，严禁连续出现逗号二分句（X，Y）、冒号句（X：Y）或反复用「和/与/顺手/竟」。
+4. 仅输出合法 JSON 数组，每个元素格式：
 {{
   "volume_no": {last_vol_no},
   "volume_title": "{last_vol_title}",
   "chapter_no": {start_no},
-  "title": "吸睛章名（不含第X章前缀，14字以内）",
+  "title": "吸睛章名（不含第X章前缀，14字以内，注意长短轮换）",
   "scene_tags": ["从 {json.dumps(CHAPTER_SCENES, ensure_ascii=False)} 中选 1~2 个"],
-  "outline": "四段式细纲（120~200字）",
+  "meme_density": "根据本章情绪自主选择：none / light / medium / heavy",
+  "outline": "弹性细纲（120~200字，突出智斗博弈与人物互动切片）",
   "hook_plan": "章尾断章强钩子（30~60字）"
 }}"""
 
@@ -1181,8 +1292,11 @@ def build_chapter_writing_prompts(
 ) -> Dict[str, Any]:
     """Build reusable system & user prompts used by BOTH built-in DeepSeek and external Server Writing Agents."""
     target_words = int(book.get("target_words_per_chapter") or 2300)
-    intensity_id = str(book.get("meme_intensity") or "medium")
-    intensity_guide = MEME_INTENSITY_MAP.get(intensity_id, MEME_INTENSITY_MAP["medium"])["guide"]
+    book_density = normalize_meme_density(book.get("meme_density") or book.get("meme_intensity"), default="medium")
+    ch_density_raw = str(chapter.get("meme_density") or "").strip().lower()
+    eff_density = normalize_meme_density(ch_density_raw, default=book_density) if ch_density_raw else book_density
+    density_meta = MEME_INTENSITY_MAP.get(eff_density, MEME_INTENSITY_MAP["medium"])
+    intensity_guide = density_meta["guide"]
     ctx_cfg = get_runtime_context_config(db_path=db_path)
     memory_ctx, memory_stats = build_memory_context_v3(
         book=book,
@@ -1215,19 +1329,19 @@ def build_chapter_writing_prompts(
             "- 题材防出戏红线：古风/历史/年代/修仙/规则悬疑中的本土土著角色严禁说现代软件/主播/大厂黑话（仅限穿越主角内心 OS、系统提示或天幕弹幕使用）。\n"
             + "\n".join(m_lines)
         )
-    elif intensity_id != "off" and memes:
-        prompt_cap = PROMPT_MEME_MAX_BY_INTENSITY.get(intensity_id, 5)
+    elif eff_density != "none":
         m_lines = []
-        for m in memes[:prompt_cap]:
-            ex = f"｜例句：{m['example_dialogue']}" if m.get("example_dialogue") else ""
-            m_lines.append(f"- 「{m['term']}」：{m.get('meaning', '')}{ex}")
+        if memes:
+            prompt_cap = PROMPT_MEME_MAX_BY_INTENSITY.get(eff_density, 5)
+            for m in memes[:prompt_cap]:
+                ex = f"｜例句：{m['example_dialogue']}" if m.get("example_dialogue") else ""
+                m_lines.append(f"- 「{m['term']}」：{m.get('meaning', '')}{ex}")
         meme_block = (
-            f"\n\n【可选热梗灵感参考（{MEME_INTENSITY_MAP[intensity_id]['name']} · 严禁为了玩梗而玩梗！）】\n"
-            f"- 融梗上限：{intensity_guide}\n"
-            "- 铁律① 绝非打卡任务：下方仅为灵感备选，若本章氛围严肃或没有丝滑切入点，**宁可 0 个也不用**（JSON 的 used_meme_terms 填 [] 完全正常！）。\n"
-            "- 铁律② 化梗于无形：严禁把梗词加引号硬念、严禁强行打断剧情凑梗、严禁解释梗的含义，必须像角色脱口而出的自然吐槽。\n"
-            "- 铁律③ 题材防出戏红线：古风/历史/年代/修仙/规则悬疑中的本土土著角色，严禁说出违背时代与世界观的现代网络/软件/直播词（仅限穿越主角内心 OS、系统提示或天幕弹幕在合适处使用）。\n"
-            + "\n".join(m_lines)
+            f"\n\n【🎭 软浓度融梗指引（全书总基调：{book_density} ｜ 本章建议：{density_meta['name']}）】\n"
+            f"- 软浓度原则：{intensity_guide}\n"
+            "- 自主把控：不设硬性条数 KPI，也不强制只用梗库词；写稿 Agent 可自由融合「作者置顶新梗（GET /api/agent/memes?pinned_only=true 或 05_pinned_memes.md）+ 自身积累热梗 + 剧情自然幽默」，提交时如实回传本章实际 meme_density 即可。\n"
+            "- 题材防出戏红线：古风/历史/年代/修仙/规则悬疑中的本土土著角色严禁说现代软件/主播/大厂黑话（仅限穿越主角内心 OS、系统提示或天幕弹幕在合适处使用）。"
+            + ("\n" + "\n".join(m_lines) if m_lines else "")
         )
 
     banned_sample = "、".join(AI_WEBNOVEL_CLICHES[:22])
