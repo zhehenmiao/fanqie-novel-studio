@@ -2107,7 +2107,7 @@ def test_batch1_dual_track_living_prose_sfx_gate_title_dedup_pinned_memes_and_sk
     # Switch to non_combat track and verify Track B rules immediately take effect
     client.patch(f"/api/books/{bk_combat['book']['id']}", headers=admin_h, json={"combat_mode": "non_combat"})
     pack_nc = client.get(f"/api/agent/writing-pack/{bk_combat['chapters'][0]['id']}", headers=writer_h).json()
-    assert "轨 B：无打斗战力系统" in pack_nc["skill_rules"]
+    assert "轨 B：无打斗轨道" in pack_nc["skill_rules"]
     assert "轨 A：有打斗战力系统" not in pack_nc["skill_rules"]
 
     # Verify all 13 Skill presets + unified global soft meme_density rule & Appendix 2 fixes
@@ -2599,7 +2599,7 @@ def test_global_rules_one_click_reset_and_nonblocking_style_radar(client: TestCl
     assert "system_prompt" not in lean_pack
     assert "user_prompt" not in lean_pack
     assert lean_pack["book_skill_rules"]
-    assert "无打斗战力系统" in lean_pack["book_skill_rules"]
+    assert "轨 B：无打斗轨道" in lean_pack["book_skill_rules"]
     assert "global_rules" in lean_pack and lean_pack["memory_context"]
     full_pack = client.get(f"/api/agent/writing-pack/{ch1_id}", headers=admin_h).json()
     assert "system_prompt" in full_pack and "user_prompt" in full_pack
