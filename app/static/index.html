@@ -757,7 +757,7 @@
       </div>
       <div class="form-row">
         <div class="form-group">
-          <label>番茄写作 Skill 规范</label>
+          <label>🌐 通用 Skill（男频通用 / 女频通用，每书选 1 套主底盘）</label>
           <select id="wizSkill"></select>
         </div>
         <div class="form-group">
@@ -765,10 +765,34 @@
           <select id="wizIntensity"></select>
         </div>
       </div>
+      <div class="form-group">
+        <label>✨ 附加 Skill（可多选，细分流派 / 风味 / 节奏无覆盖叠加）</label>
+        <div id="wizExtraSkills" style="display:flex;flex-wrap:wrap;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:10px;background:var(--surface-soft);max-height:112px;overflow-y:auto"></div>
+      </div>
       <div class="form-row">
         <div class="form-group">
-          <label>单章目标字数</label>
-          <input type="number" id="wizTargetWords" value="2300" min="1000" max="5000" />
+          <label>单章目标字数（500~10000）</label>
+          <input type="number" id="wizTargetWords" value="2300" min="500" max="10000" step="100" />
+        </div>
+        <div class="form-group">
+          <label>单章下限（0=自动）</label>
+          <input type="number" id="wizMinWords" value="0" min="0" max="10000" step="50" />
+        </div>
+        <div class="form-group">
+          <label>单章上限（0=自动）</label>
+          <input type="number" id="wizMaxWords" value="0" min="0" max="15000" step="50" />
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>🏆 全书目标总字数（可自定义，单位：字）</label>
+          <input type="number" id="wizSigningTarget" value="150000" min="10000" max="5000000" step="10000" />
+          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">
+            <button type="button" class="btn-sm" style="padding:1px 6px;font-size:11px" onclick="document.getElementById('wizSigningTarget').value=150000">15万</button>
+            <button type="button" class="btn-sm" style="padding:1px 6px;font-size:11px" onclick="document.getElementById('wizSigningTarget').value=300000">30万</button>
+            <button type="button" class="btn-sm" style="padding:1px 6px;font-size:11px" onclick="document.getElementById('wizSigningTarget').value=500000">50万</button>
+            <button type="button" class="btn-sm" style="padding:1px 6px;font-size:11px" onclick="document.getElementById('wizSigningTarget').value=1000000">100万</button>
+          </div>
         </div>
         <div class="form-group">
           <label>番茄 3:4 书封风格</label>
@@ -821,12 +845,12 @@
           </div>
           <div id="bmAltTitles" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px"></div>
           <div class="form-group">
-            <label>🎨 本书主 Skill 模板（随时可给老书换绑，下一章立即生效）</label>
+            <label>🌐 主底盘 Skill（推荐选「男频通用 / 女频通用」，兼容旧书已绑细分流派）</label>
             <select id="bmSkill"></select>
           </div>
           <div class="form-group">
-            <label>✨ 附加叠加 Skill（可多选，与全站底规+主Skill三层无覆盖叠加）</label>
-            <div id="bmExtraSkills" style="display:flex;flex-wrap:wrap;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:10px;background:var(--surface-soft);max-height:92px;overflow-y:auto"></div>
+            <label>✨ 附加 Skill（可多选，与全站底规 + 通用底盘三层无覆盖叠加）</label>
+            <div id="bmExtraSkills" style="display:flex;flex-wrap:wrap;gap:5px;padding:7px 9px;border:1px solid var(--border);border-radius:10px;background:var(--surface-soft);max-height:128px;overflow-y:auto"></div>
           </div>
           <div class="form-row">
             <div class="form-group">
@@ -852,28 +876,38 @@
               <select id="bmIntensity"></select>
             </div>
             <div class="form-group">
-              <label>单章目标字数</label>
-              <input type="number" id="bmTargetWords" min="1000" max="5000" value="2300" />
+              <label>单章目标字数（支持自定义 500~10000）</label>
+              <input type="number" id="bmTargetWords" min="500" max="10000" step="100" value="2300" oninput="updateBookWordBoundsHint()" />
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">
+                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:11px" onclick="setBookChapterWords(2000,0,0)">2000</button>
+                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:11px" onclick="setBookChapterWords(2300,0,0)">2300</button>
+                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:11px" onclick="setBookChapterWords(3000,0,0)">3000</button>
+                <button type="button" class="btn-sm" style="padding:1px 6px;font-size:11px" onclick="setBookChapterWords(4000,0,0)">4000</button>
+              </div>
             </div>
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>质检字数下限（0=自动 target-200）</label>
-              <input type="number" id="bmMinWords" min="0" max="5000" value="0" />
+              <label>单章质检下限（0=自动）</label>
+              <input type="number" id="bmMinWords" min="0" max="10000" step="50" value="0" oninput="updateBookWordBoundsHint()" />
             </div>
             <div class="form-group">
-              <label>质检字数上限（0=自动 target+150）</label>
-              <input type="number" id="bmMaxWords" min="0" max="8000" value="0" />
+              <label>单章质检上限（0=自动）</label>
+              <input type="number" id="bmMaxWords" min="0" max="15000" step="50" value="0" oninput="updateBookWordBoundsHint()" />
             </div>
-            <div class="form-group">
-              <label>🏆 番茄审签目标字数</label>
-              <select id="bmSigningTarget">
-                <option value="150000">15 万字（2026 Lv.0~1 完本审签默认）</option>
-                <option value="300000">30 万字（部分长篇分类完本审签）</option>
-                <option value="20000">2 万字（Lv.2+ 连载审签模式）</option>
-              </select>
+            <div class="form-group" style="flex:1.3">
+              <label>🏆 全书审签/完本目标总字数（自定义）</label>
+              <input type="number" id="bmSigningTarget" min="10000" max="5000000" step="10000" value="150000" />
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">
+                <button type="button" class="btn-sm" style="padding:1px 5px;font-size:10.5px" onclick="document.getElementById('bmSigningTarget').value=20000">2万</button>
+                <button type="button" class="btn-sm" style="padding:1px 5px;font-size:10.5px" onclick="document.getElementById('bmSigningTarget').value=150000">15万</button>
+                <button type="button" class="btn-sm" style="padding:1px 5px;font-size:10.5px" onclick="document.getElementById('bmSigningTarget').value=300000">30万</button>
+                <button type="button" class="btn-sm" style="padding:1px 5px;font-size:10.5px" onclick="document.getElementById('bmSigningTarget').value=500000">50万</button>
+                <button type="button" class="btn-sm" style="padding:1px 5px;font-size:10.5px" onclick="document.getElementById('bmSigningTarget').value=1000000">100万</button>
+              </div>
             </div>
           </div>
+          <div id="bmWordBoundsHint" style="font-size:11.5px;color:#2952C8;margin:-4px 0 8px"></div>
           <div class="form-group">
             <label>番茄高转化简介</label>
             <textarea id="bmBlurb" rows="3"></textarea>
@@ -1107,9 +1141,12 @@
       </div>
 
       <div class="form-group">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-          <label style="margin-bottom:0">选择或新建单书专属 Skill 模板（共 <span id="skTotalCnt">0</span> 套）</label>
-          <div style="display:flex;gap:6px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+          <label style="margin-bottom:0">Skill 模板库（共 <span id="skTotalCnt">0</span> 套：🌐 通用 Skill <span id="skPrimaryCnt">0</span> · ✨ 附加 Skill <span id="skAddonCnt">0</span>）</label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn-sm" id="skFilterAll" onclick="setSkillCategoryFilter('all')">全部</button>
+            <button type="button" class="btn-sm" id="skFilterPrimary" onclick="setSkillCategoryFilter('primary')">🌐 通用 Skill</button>
+            <button type="button" class="btn-sm" id="skFilterAddon" onclick="setSkillCategoryFilter('addon')">✨ 附加 Skill</button>
             <button class="btn-sm" onclick="newCustomSkill()">＋ 新建自定义 Skill</button>
             <button class="btn-sm btn-danger" onclick="deleteCurrentSkill()">🗑️ 删除当前</button>
           </div>
@@ -1118,7 +1155,14 @@
       </div>
       <div class="form-row">
         <div class="form-group" style="flex:0.8"><label>Skill ID（英文标识）</label><input type="text" id="skId" /></div>
-        <div class="form-group" style="flex:1.4"><label>模板名称</label><input type="text" id="skName" /></div>
+        <div class="form-group" style="flex:1.2"><label>模板名称</label><input type="text" id="skName" /></div>
+        <div class="form-group" style="flex:0.9">
+          <label>规则归属分类</label>
+          <select id="skCategory">
+            <option value="primary">🌐 通用 Skill（男频/女频通用底盘）</option>
+            <option value="addon">✨ 附加 Skill（细分流派/风味/节奏叠加）</option>
+          </select>
+        </div>
       </div>
       <div class="form-group"><label>适用题材与简介</label><input type="text" id="skDesc" /></div>
       <div class="form-row">
@@ -1388,6 +1432,24 @@
       openModal('loginModal');
     }
 
+    function _buildGroupedSkillOptions(presets) {
+      const list = presets || [];
+      const primary = list.filter(x => (x.category || 'primary') !== 'addon');
+      const addon = list.filter(x => x.category === 'addon');
+      let html = '';
+      if (primary.length) {
+        html += `<optgroup label="🌐 通用 Skill（${primary.length} 套 · 推荐作主底盘）">`
+          + primary.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')
+          + '</optgroup>';
+      }
+      if (addon.length) {
+        html += `<optgroup label="✨ 附加 Skill（${addon.length} 套 · 推荐在下方勾选叠加，亦可兼容旧书）">`
+          + addon.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')
+          + '</optgroup>';
+      }
+      return html;
+    }
+
     function fillStaticSelects() {
       const fill = (id, arr, labelFn) => {
         const el = document.getElementById(id);
@@ -1396,8 +1458,18 @@
       };
       fill('wizMode', state.meta.book_modes, x => x.name);
       fill('wizGenre', state.meta.novel_genres, x => `${x.name} — ${x.desc}`);
-      fill('wizSkill', state.meta.skill_presets, x => x.name);
-      fill('bmSkill', state.meta.skill_presets, x => x.name);
+      const groupedSkillsHtml = _buildGroupedSkillOptions(state.meta.skill_presets);
+      if (document.getElementById('wizSkill')) document.getElementById('wizSkill').innerHTML = groupedSkillsHtml;
+      if (document.getElementById('bmSkill')) document.getElementById('bmSkill').innerHTML = groupedSkillsHtml;
+      const wizEx = document.getElementById('wizExtraSkills');
+      if (wizEx) {
+        const addons = (state.meta.skill_presets || []).filter(sk => sk.category === 'addon');
+        wizEx.innerHTML = addons.map(sk => `
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:2px 8px;border-radius:999px;background:#FFF7ED;border:1px solid #FDBA74;cursor:pointer">
+            <input type="checkbox" class="wiz-extra-skill-cb" value="${esc(sk.id)}" style="width:auto" />
+            <span>${esc(sk.name)}</span>
+          </label>`).join('') || '<span style="font-size:11.5px;color:var(--muted)">暂无附加叠加 Skill</span>';
+      }
       fill('wizIntensity', state.meta.meme_intensity_levels, x => x.name);
       fill('wizCoverStyle', state.meta.cover_styles, x => x.name);
       fill('bmIntensity', state.meta.meme_intensity_levels, x => x.name);
@@ -2154,13 +2226,21 @@
       const btn = document.getElementById('wizSubmitBtn');
       btn.disabled = true; btn.textContent = '⏳ 正在生成书名/设定圣经/人物卡/前10章细纲...';
       try {
+        const wizPrimary = document.getElementById('wizSkill').value;
+        const wizExtras = Array.from(document.querySelectorAll('.wiz-extra-skill-cb:checked'))
+          .map(el => el.value)
+          .filter(id => id && id !== wizPrimary);
         const payload = {
           premise,
           mode: document.getElementById('wizMode').value,
           genre: document.getElementById('wizGenre').value,
-          skill_preset_id: document.getElementById('wizSkill').value,
+          skill_preset_id: wizPrimary,
+          extra_skill_ids: wizExtras,
           meme_intensity: document.getElementById('wizIntensity').value,
           target_words_per_chapter: parseInt(document.getElementById('wizTargetWords').value || '2300', 10),
+          min_words_per_chapter: parseInt((document.getElementById('wizMinWords') && document.getElementById('wizMinWords').value) || '0', 10),
+          max_words_per_chapter: parseInt((document.getElementById('wizMaxWords') && document.getElementById('wizMaxWords').value) || '0', 10),
+          signing_target_words: parseInt((document.getElementById('wizSigningTarget') && document.getElementById('wizSigningTarget').value) || '150000', 10),
           cover_style: document.getElementById('wizCoverStyle').value,
         };
         const res = await api('/api/books/init-wizard', { method: 'POST', body: JSON.stringify(payload) });
@@ -2838,6 +2918,25 @@
 
     // ---------- Book Bible & Cover Modal ----------
 
+    function setBookChapterWords(target, minW, maxW) {
+      document.getElementById('bmTargetWords').value = target;
+      document.getElementById('bmMinWords').value = minW;
+      document.getElementById('bmMaxWords').value = maxW;
+      updateBookWordBoundsHint();
+    }
+    function updateBookWordBoundsHint() {
+      const hint = document.getElementById('bmWordBoundsHint');
+      if (!hint) return;
+      const mode = (state.book && state.book.mode) || 'serial';
+      const target = Math.max(500, parseInt(document.getElementById('bmTargetWords').value || '2300', 10) || 2300);
+      const cMin = parseInt(document.getElementById('bmMinWords').value || '0', 10) || 0;
+      const cMax = parseInt(document.getElementById('bmMaxWords').value || '0', 10) || 0;
+      const effMin = cMin > 0 ? cMin : Math.max(500, target - (mode === 'short_story' ? 300 : 200));
+      let effMax = cMax > 0 ? cMax : (target + (mode === 'short_story' ? 600 : 150));
+      if (effMax < effMin) effMax = effMin + 200;
+      hint.textContent = `📏 当前生效质检区间：${effMin} ~ ${effMax} 字（目标 ${target} 字；单章字数可按需自由微调）`;
+    }
+
     function openBookModal() {
       const b = state.book;
       if (!b) return;
@@ -2852,11 +2951,17 @@
       const exSet = new Set(b.extra_skill_ids || []);
       const exBox = document.getElementById('bmExtraSkills');
       if (exBox) {
-        exBox.innerHTML = (state.meta.skill_presets || []).map(sk => `
-          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:2px 7px;border-radius:999px;background:#fff;border:1px solid var(--border);cursor:pointer">
+        const allSk = state.meta.skill_presets || [];
+        const addons = allSk.filter(sk => sk.category === 'addon');
+        const primaries = allSk.filter(sk => (sk.category || 'primary') !== 'addon');
+        const renderChip = (sk, isAddon) => `
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:2px 7px;border-radius:999px;background:${isAddon ? '#FFF7ED' : '#fff'};border:1px solid ${isAddon ? '#FDBA74' : 'var(--border)'};cursor:pointer">
             <input type="checkbox" class="bm-extra-skill-cb" value="${esc(sk.id)}" ${exSet.has(sk.id) ? 'checked' : ''} style="width:auto" />
             <span>${esc(sk.name)}</span>
-          </label>`).join('');
+          </label>`;
+        exBox.innerHTML =
+          addons.map(sk => renderChip(sk, true)).join('')
+          + (primaries.length ? primaries.filter(sk => exSet.has(sk.id)).map(sk => renderChip(sk, false)).join('') : '');
       }
       if (document.getElementById('bmCombatMode')) document.getElementById('bmCombatMode').value = b.combat_mode || 'combat';
       if (document.getElementById('bmMinEmotion')) document.getElementById('bmMinEmotion').value = String(b.min_emotion ?? -2);
@@ -2865,6 +2970,7 @@
       document.getElementById('bmMinWords').value = b.min_words_per_chapter || 0;
       document.getElementById('bmMaxWords').value = b.max_words_per_chapter || 0;
       if (document.getElementById('bmSigningTarget')) document.getElementById('bmSigningTarget').value = String(b.signing_target_words || 150000);
+      updateBookWordBoundsHint();
       document.getElementById('bmBlurb').value = b.blurb || '';
       document.getElementById('bmBible').value = b.story_bible || '';
       if (document.getElementById('bmStyleAnchor')) document.getElementById('bmStyleAnchor').value = b.style_anchor || '';
@@ -3059,6 +3165,21 @@
         el.style.color = '#166534';
       }
     }
+    let skillCategoryFilter = 'all';
+    function setSkillCategoryFilter(cat) {
+      skillCategoryFilter = cat || 'all';
+      ['All', 'Primary', 'Addon'].forEach(k => {
+        const btn = document.getElementById('skFilter' + k);
+        if (!btn) return;
+        const active = skillCategoryFilter === k.toLowerCase();
+        btn.classList.toggle('btn-primary', active);
+      });
+      const filtered = (state.skills || []).filter(s => skillCategoryFilter === 'all' || (s.category || 'primary') === skillCategoryFilter);
+      document.getElementById('skSelect').innerHTML = skillCategoryFilter === 'all'
+        ? _buildGroupedSkillOptions(filtered)
+        : filtered.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+      renderSelectedSkill();
+    }
     async function openSkillsModal() {
       const res = await api('/api/skills');
       state.skills = res.items || [];
@@ -3067,8 +3188,9 @@
       document.getElementById('skGlobalRules').value = res.global_writing_rules || '';
       _renderGlobalRulesStatus(!!res.is_custom_global_rules);
       document.getElementById('skTotalCnt').textContent = state.skills.length;
-      document.getElementById('skSelect').innerHTML = state.skills.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
-      renderSelectedSkill();
+      if (document.getElementById('skPrimaryCnt')) document.getElementById('skPrimaryCnt').textContent = res.primary_count ?? state.skills.filter(s => (s.category || 'primary') !== 'addon').length;
+      if (document.getElementById('skAddonCnt')) document.getElementById('skAddonCnt').textContent = res.addon_count ?? state.skills.filter(s => s.category === 'addon').length;
+      setSkillCategoryFilter(skillCategoryFilter);
       openModal('skillsModal');
     }
     function renderSelectedSkill() {
@@ -3077,6 +3199,7 @@
       if (!sk) return;
       document.getElementById('skId').value = sk.id;
       document.getElementById('skName').value = sk.name;
+      if (document.getElementById('skCategory')) document.getElementById('skCategory').value = sk.category === 'addon' ? 'addon' : 'primary';
       document.getElementById('skDesc').value = sk.desc;
       document.getElementById('skGenres').value = (sk.genres || []).join(', ');
       document.getElementById('skTags').value = (sk.tags || []).join(', ');
@@ -3084,12 +3207,16 @@
     }
     function newCustomSkill() {
       const id = 'custom_' + Math.random().toString(36).slice(2, 7);
+      const defaultCat = skillCategoryFilter === 'primary' ? 'primary' : 'addon';
       document.getElementById('skId').value = id;
-      document.getElementById('skName').value = '✨ 我的自定义流派模板';
+      document.getElementById('skName').value = defaultCat === 'addon' ? '✨ 我的自定义附加 Skill' : '🌐 我的自定义通用底盘';
+      if (document.getElementById('skCategory')) document.getElementById('skCategory').value = defaultCat;
       document.getElementById('skDesc').value = '';
       document.getElementById('skGenres').value = '都市脑洞';
-      document.getElementById('skTags').value = '强反转, 爽文';
-      document.getElementById('skRules').value = '【自定义流派铁律】\n1. 开篇钩子：\n2. 爽点循环：\n3. 专属雷区：\n4. 断章刀法：';
+      document.getElementById('skTags').value = defaultCat === 'addon' ? '附加叠加, 强反转' : '通用底盘, 爽文';
+      document.getElementById('skRules').value = defaultCat === 'addon'
+        ? '【自定义附加流派/风味层（零覆盖叠加通用底盘）】\n1. 核心特色与爽点：\n2. 专属禁忌：\n3. 专属断章刀法：'
+        : '【自定义通用底盘铁律】\n1. 开篇钩子：\n2. 爽点升级循环：\n3. 专属雷区：\n4. 断章刀法：';
       showToast('已生成空白模板，填好后点「保存当前规则模板」即可');
     }
     async function saveSkillPreset() {
@@ -3101,6 +3228,7 @@
         body: JSON.stringify({
           id,
           name: document.getElementById('skName').value.trim() || id,
+          category: (document.getElementById('skCategory') && document.getElementById('skCategory').value) || 'primary',
           desc: document.getElementById('skDesc').value.trim(),
           genres: splitList(document.getElementById('skGenres').value),
           tags: splitList(document.getElementById('skTags').value),

@@ -1854,7 +1854,8 @@ def test_v3_3_expanded_taxonomy_and_novel_usable_bridge(client: TestClient, monk
     client.patch(f"/api/books/{bk['book']['id']}", headers=admin_h, json={"skill_preset_id": "fanqie_absurd_comedy"})
     pack = client.get(f"/api/agent/writing-pack/{ch_id}", headers=admin_h).json()
     assert "抽象无厘头" in pack["system_prompt"]
-    assert "喜剧三拍刀法" in pack["system_prompt"]
+    assert "呆笨捧哏气氛组" in pack["system_prompt"]
+    assert "喜剧三拍" in pack["system_prompt"]
     # Soft-density prompt wording: no hard numeric KPI, allows agent self-control
     assert "软浓度融梗指引" in pack["user_prompt"]
     assert "不设硬性条数 KPI" in pack["user_prompt"]
@@ -2109,11 +2110,12 @@ def test_batch1_dual_track_living_prose_sfx_gate_title_dedup_pinned_memes_and_sk
     assert "轨 B：无打斗战力系统" in pack_nc["skill_rules"]
     assert "轨 A：有打斗战力系统" not in pack_nc["skill_rules"]
 
-    # Verify all 13 Skill presets carry soft meme_density rule & specific Appendix 2 fixes
-    skills = {s["id"]: s for s in client.get("/api/skills", headers=admin_h).json()["items"]}
+    # Verify all 13 Skill presets + unified global soft meme_density rule & Appendix 2 fixes
+    sk_resp = client.get("/api/skills", headers=admin_h).json()
+    assert "meme_density" in sk_resp["global_writing_rules"]
+    skills = {s["id"]: s for s in sk_resp["items"]}
     assert len(skills) == 13
-    for sid, sk in skills.items():
-        assert "meme_density" in sk["rules_markdown"], f"{sid} missing soft meme_density guidance"
+    assert "呆笨捧哏气氛组" in skills["fanqie_absurd_comedy"]["rules_markdown"]
     assert "满好感（86–100）防挂件化铁律" in skills["fanqie_harem_tease"]["rules_markdown"]
     assert "2000 字内埋有隐蔽可验证伏笔" in skills["fanqie_short_hit"]["rules_markdown"]
 
@@ -2532,10 +2534,11 @@ def test_global_rules_one_click_reset_and_nonblocking_style_radar(client: TestCl
         lc = lead_chars[i % len(lead_chars)]
         paras.append(f"{lc}姓掌柜把算盘拨得噼啪响，第{i + 1}笔货款清清楚楚写在账本上，窗外雨点砸在青石阶上溅起水花。")
     # Inject 4 macro-hyperbole words + 2 group-packaging phrases + 3 false-contrast patterns
-    # while all 50 paragraphs stay uniform mid-length (triggering the AI metronome burstiness tip too)
+    # + coined meme tag & corp jargon while all 50 paragraphs stay uniform mid-length (all 6 soft radar channels)
     paras[0] += "剑气万丈冲天，轰然震落瓦片，骤然刮起千里寒风。"
     paras[1] += "众人齐齐抬头，几名弟子异口同声喊出声来。"
     paras[2] += "这不是查账，而是敲打；这不仅仅是一本旧账，更是一道催命符；与其说是核对，不如说是试探。"
+    paras[3] += "她摆出一副发疯文学架势，还非要讲什么底层逻辑和赋能抓手。"
     paras[-1] += "「你真以为这本假账能瞒得过今夜的查验？」"
     content = "\n\n".join(paras)
 
@@ -2546,14 +2549,18 @@ def test_global_rules_one_click_reset_and_nonblocking_style_radar(client: TestCl
     assert qr["level"] == "green"
     assert qr["score"] == 100
     assert qr["issues"] == []
-    assert len(qr["style_radar"]) == 4
+    assert len(qr["style_radar"]) == 6
     assert any("宏观夸张词" in t for t in qr["style_radar"])
     assert any("多人群体打包" in t for t in qr["style_radar"])
+    assert any("生造网络标签词" in t for t in qr["style_radar"])
+    assert any("大厂黑话/论文腔" in t for t in qr["style_radar"])
     assert any("翻译腔/假对比" in t for t in qr["style_radar"])
     assert any("AI节拍器" in t for t in qr["style_radar"])
 
-    # Adding snappy short beat paragraphs eliminates the AI metronome warning
+    # Real academic/campus literature terms MUST NOT false-positive on the exact meme-cliche blacklist;
+    # adding snappy short beat paragraphs eliminates the AI metronome warning too
     varied_paras = list(paras)
+    varied_paras[3] = "林晚晚是汉语言文学大三学生，选修了现当代文学与外国文学，晚上还去文学社值班。"
     for idx in (4, 10, 16, 22, 28):
         varied_paras[idx] = "门锁咔哒响了一声。"
     qr_varied = evaluate_chapter_quality(
@@ -2562,13 +2569,40 @@ def test_global_rules_one_click_reset_and_nonblocking_style_radar(client: TestCl
     )
     assert qr_varied["level"] == "green"
     assert qr_varied["score"] == 100
+    assert not any("生造网络标签词" in t for t in qr_varied["style_radar"])
+    assert not any("大厂黑话/论文腔" in t for t in qr_varied["style_radar"])
     assert not any("AI节拍器" in t for t in qr_varied["style_radar"])
 
-    # 5. lint-rules endpoint exposes the authoritative style radar word lists & contrast patterns too
+    # 5. lint-rules endpoint exposes all authoritative style radar word lists & contrast patterns
     lr = client.get("/api/agent/lint-rules", headers=admin_h).json()
     assert "万丈" in lr["style_radar_hyperbole_words"]
     assert "齐齐" in lr["style_radar_group_words"]
     assert len(lr["style_radar_contrast_patterns"]) >= 3
+    assert "发疯文学" in lr["style_radar_meme_cliche_words"]
+    assert "神经毒舌" in lr["style_radar_meme_cliche_words"]
+    assert "底层逻辑" in lr["style_radar_corp_jargon_words"]
+
+    # 6. Lean writing-pack mode (include_prompts=false) strips duplicate system_prompt/user_prompt while exposing book_skill_rules
+    bk_res = client.post(
+        "/api/agent/books",
+        headers=admin_h,
+        json={
+            "title": "瘦身测试书",
+            "genre": "校园二次元",
+            "skill_preset_id": "fanqie_campus_harem",
+            "combat_mode": "non_combat",
+            "chapters": [{"chapter_no": 1, "title": "测试开篇", "outline": "图书馆初遇"}],
+        },
+    ).json()
+    ch1_id = bk_res["chapters"][0]["id"]
+    lean_pack = client.get(f"/api/agent/writing-pack/{ch1_id}?include_prompts=false", headers=admin_h).json()
+    assert "system_prompt" not in lean_pack
+    assert "user_prompt" not in lean_pack
+    assert lean_pack["book_skill_rules"]
+    assert "无打斗战力系统" in lean_pack["book_skill_rules"]
+    assert "global_rules" in lean_pack and lean_pack["memory_context"]
+    full_pack = client.get(f"/api/agent/writing-pack/{ch1_id}", headers=admin_h).json()
+    assert "system_prompt" in full_pack and "user_prompt" in full_pack
 
 
 def test_legacy_volume_title_backfill_and_word_bounds_single_source_of_truth(client: TestClient):
@@ -2793,6 +2827,85 @@ def test_publisher_v34_overview_calibrated_queue_idempotent_and_batch_publish(cl
 
     ov2 = next(x for x in client.get("/api/publisher/overview", headers=pub_h).json()["items"] if x["id"] == bid)
     assert ov2["chapters_published"] == 2
+
+
+def test_skill_primary_addon_split_and_custom_word_counts(client: TestClient):
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+
+    # 1. Verify 13 built-in Skills are cleanly split into 2 universal (通用 Skill) + 11 addon (附加 Skill)
+    all_sk = client.get("/api/skills", headers=admin_h).json()
+    assert all_sk["primary_count"] == 2
+    assert all_sk["addon_count"] == 11
+    primary_ids = {s["id"] for s in all_sk["items"] if s["category"] == "primary"}
+    assert primary_ids == {"fanqie_brainhole", "fanqie_female_gossip"}
+
+    # Category filter endpoint works cleanly
+    only_primary = client.get("/api/skills?category=primary", headers=admin_h).json()
+    only_addon = client.get("/api/skills?category=addon", headers=admin_h).json()
+    assert len(only_primary["items"]) == 2
+    assert len(only_addon["items"]) == 11
+    assert all(x["category"] == "primary" for x in only_primary["items"])
+    assert all(x["category"] == "addon" for x in only_addon["items"])
+
+    # Saving custom addon Skill persists category="addon"
+    sv = client.put(
+        "/api/skills",
+        headers=admin_h,
+        json={
+            "id": "custom_addon_test",
+            "name": "✨ 测试自定义附加包",
+            "category": "addon",
+            "desc": "测试附加风味",
+            "rules_markdown": "【测试附加】融梗服从 meme_density。",
+        },
+    )
+    assert sv.status_code == 200
+    assert sv.json()["item"]["category"] == "addon"
+    assert client.delete("/api/skills/custom_addon_test", headers=admin_h).status_code == 200
+
+    # 2. Custom chapter word counts (500~10000) & custom total book target (10k~5M, e.g. 50万 / 200万)
+    bk = client.post(
+        "/api/books",
+        headers=admin_h,
+        json={
+            "title": "自定义字数长篇",
+            "genre": "校园二次元",
+            "skill_preset_id": "fanqie_campus_harem",
+            "extra_skill_ids": ["fanqie_harem_tease"],
+            "target_words_per_chapter": 3200,
+            "min_words_per_chapter": 2800,
+            "max_words_per_chapter": 3600,
+            "signing_target_words": 500000,
+        },
+    )
+    assert bk.status_code == 200
+    b_item = bk.json()["item"]
+    assert b_item["target_words_per_chapter"] == 3200
+    assert b_item["min_words_per_chapter"] == 2800
+    assert b_item["max_words_per_chapter"] == 3600
+    assert b_item["signing_target_words"] == 500000
+
+    # lint-rules reflects exact custom chapter bounds
+    lr = client.get(f"/api/agent/lint-rules?book_id={b_item['id']}", headers=admin_h).json()
+    assert lr["word_bounds"] == {"min": 2800, "max": 3600, "target": 3200}
+
+    # Updating to short custom chapter target (1200 with auto min/max) & 2M total words works smoothly
+    upd = client.patch(
+        f"/api/books/{b_item['id']}",
+        headers=admin_h,
+        json={
+            "target_words_per_chapter": 1200,
+            "min_words_per_chapter": 0,
+            "max_words_per_chapter": 0,
+            "signing_target_words": 2000000,
+        },
+    )
+    assert upd.status_code == 200
+    assert upd.json()["item"]["signing_target_words"] == 2000000
+    lr2 = client.get(f"/api/agent/lint-rules?book_id={b_item['id']}", headers=admin_h).json()
+    assert lr2["word_bounds"] == {"min": 1000, "max": 1350, "target": 1200}
+
 
 
 

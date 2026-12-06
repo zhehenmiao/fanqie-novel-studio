@@ -388,6 +388,12 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE skill_presets ADD COLUMN genres TEXT NOT NULL DEFAULT '[]'")
         if "tags" not in sk_cols:
             conn.execute("ALTER TABLE skill_presets ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+        if "category" not in sk_cols:
+            conn.execute("ALTER TABLE skill_presets ADD COLUMN category TEXT NOT NULL DEFAULT 'primary'")
+            for preset in DEFAULT_SKILL_PRESETS:
+                cat = str(preset.get("category") or "primary")
+                if cat != "primary":
+                    conn.execute("UPDATE skill_presets SET category = ? WHERE id = ?", (cat, preset["id"]))
 
         fs_cols = {r[1] for r in conn.execute("PRAGMA table_info(foreshadows)").fetchall()}
         if "last_touched_chapter" not in fs_cols:
@@ -423,7 +429,7 @@ def init_db(db_path: Optional[str] = None) -> None:
             exists = conn.execute("SELECT 1 FROM skill_presets WHERE id = ?", (preset["id"],)).fetchone()
             if not exists:
                 conn.execute(
-                    "INSERT INTO skill_presets (id, name, desc, rules_markdown, genres, tags, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO skill_presets (id, name, desc, rules_markdown, genres, tags, category, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         preset["id"],
                         preset["name"],
@@ -431,6 +437,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                         preset["rules_markdown"],
                         json.dumps(preset.get("genres") or [], ensure_ascii=False),
                         json.dumps(preset.get("tags") or [], ensure_ascii=False),
+                        str(preset.get("category") or "primary"),
                         ts,
                     ),
                 )
@@ -508,6 +515,8 @@ def _skill_row(row: sqlite3.Row) -> Dict[str, Any]:
     d = dict(row)
     d["genres"] = _json_loads(d.get("genres"), [])
     d["tags"] = _json_loads(d.get("tags"), [])
+    cat = str(d.get("category") or "primary").strip().lower()
+    d["category"] = "addon" if cat == "addon" else "primary"
     return d
 
 
@@ -528,17 +537,19 @@ def upsert_skill_preset(data: Dict[str, Any], db_path: Optional[str] = None) -> 
     pid = str(data["id"]).strip()
     genres = [str(g).strip() for g in (data.get("genres") or []) if str(g).strip()]
     tags = [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()]
+    cat = "addon" if str(data.get("category") or "primary").strip().lower() == "addon" else "primary"
     with get_conn(db_path) as conn:
         conn.execute(
             """
-            INSERT INTO skill_presets (id, name, desc, rules_markdown, genres, tags, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO skill_presets (id, name, desc, rules_markdown, genres, tags, category, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 desc = excluded.desc,
                 rules_markdown = excluded.rules_markdown,
                 genres = excluded.genres,
                 tags = excluded.tags,
+                category = excluded.category,
                 updated_at = excluded.updated_at
             """,
             (
@@ -548,6 +559,7 @@ def upsert_skill_preset(data: Dict[str, Any], db_path: Optional[str] = None) -> 
                 str(data.get("rules_markdown") or "").strip(),
                 json.dumps(genres, ensure_ascii=False),
                 json.dumps(tags, ensure_ascii=False),
+                cat,
                 ts,
             ),
         )
@@ -561,20 +573,21 @@ def delete_skill_preset(preset_id: str, db_path: Optional[str] = None) -> bool:
 
 
 def upgrade_default_skill_presets(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Refresh/insert all built-in official Fanqie 2.0 skill presets (including genres & tags) while keeping custom skills intact."""
+    """Refresh/insert all built-in official Fanqie 2.0 skill presets (including genres, tags & category) while keeping custom skills intact."""
     ts = now_iso()
     with get_conn(db_path) as conn:
         for preset in DEFAULT_SKILL_PRESETS:
             conn.execute(
                 """
-                INSERT INTO skill_presets (id, name, desc, rules_markdown, genres, tags, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO skill_presets (id, name, desc, rules_markdown, genres, tags, category, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     desc = excluded.desc,
                     rules_markdown = excluded.rules_markdown,
                     genres = excluded.genres,
                     tags = excluded.tags,
+                    category = excluded.category,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -584,6 +597,7 @@ def upgrade_default_skill_presets(db_path: Optional[str] = None) -> List[Dict[st
                     preset["rules_markdown"],
                     json.dumps(preset.get("genres") or [], ensure_ascii=False),
                     json.dumps(preset.get("tags") or [], ensure_ascii=False),
+                    str(preset.get("category") or "primary"),
                     ts,
                 ),
             )
@@ -646,10 +660,10 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
                 json.dumps(extra_skills, ensure_ascii=False),
                 density_to_legacy_intensity(dens_val),
                 max(0, min(100, int(data.get("meme_cooldown_chapters", 15)))),
-                max(800, min(8000, int(data.get("target_words_per_chapter", 2300)))),
-                max(0, min(8000, int(data.get("min_words_per_chapter", 0)))),
-                max(0, min(10000, int(data.get("max_words_per_chapter", 0)))),
-                max(10000, min(1000000, int(data.get("signing_target_words", 150000)))),
+                max(500, min(10000, int(data.get("target_words_per_chapter", 2300)))),
+                max(0, min(10000, int(data.get("min_words_per_chapter", 0)))),
+                max(0, min(15000, int(data.get("max_words_per_chapter", 0)))),
+                max(10000, min(5000000, int(data.get("signing_target_words", 150000)))),
                 cm_val,
                 me_val,
                 str(data.get("blurb") or "").strip(),

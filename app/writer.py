@@ -519,6 +519,34 @@ STYLE_RADAR_CONTRAST_PATTERNS = (
     r"不仅仅?[^，。！？\n]{1,18}[，,]?更是?",
     r"与其说[^，。！？\n]{1,18}[，,]?不如说",
 )
+# Explicit curated coined-tag list ONLY (never loose `.*文学` regex so real academic/campus terms
+# like 汉语言文学 / 现当代文学 / 外国文学 / 文学社 are 100% immune from false positives).
+STYLE_RADAR_MEME_CLICHE_WORDS = (
+    "发疯文学",
+    "嘴硬文学",
+    "伤痛文学",
+    "发癫文学",
+    "疼痛文学",
+    "废话文学",
+    "舔狗文学",
+    "鼠鼠文学",
+    "吗喽文学",
+    "怨种文学",
+    "娇妻文学",
+    "救赎文学",
+    "神经毒舌",
+)
+# Corporate/academic buzzwords (advisory-only at >=2 hits so technical/defense exceptions are never blocked).
+STYLE_RADAR_CORP_JARGON_WORDS = (
+    "底层逻辑",
+    "闭环",
+    "赋能",
+    "抓手",
+    "颗粒度",
+    "链路",
+    "生态位",
+    "范式",
+)
 
 
 def detect_style_radar(content: str) -> List[str]:
@@ -540,6 +568,22 @@ def detect_style_radar(content: str) -> List[str]:
         top_str = "、".join(f"「{w}」×{c}" for w, c in grp_hits[:4])
         tips.append(
             f"多人群体打包描写偏多（共 {grp_total} 次：{top_str}），建议给配角/女主拆出各自的微动作或反应，避免沦为背景板"
+        )
+    mc_hits = [(w, text.count(w)) for w in STYLE_RADAR_MEME_CLICHE_WORDS if text.count(w) > 0]
+    mc_total = sum(c for _, c in mc_hits)
+    if mc_total >= 1:
+        mc_hits.sort(key=lambda kv: (-kv[1], kv[0]))
+        top_str = "、".join(f"「{w}」×{c}" for w, c in mc_hits[:4])
+        tips.append(
+            f"出现生造网络标签词（共 {mc_total} 次：{top_str}），建议改用具体动作、嘴硬台词或情境反差直接演出来"
+        )
+    cj_hits = [(w, text.count(w)) for w in STYLE_RADAR_CORP_JARGON_WORDS if text.count(w) > 0]
+    cj_total = sum(c for _, c in cj_hits)
+    if cj_total >= 2:
+        cj_hits.sort(key=lambda kv: (-kv[1], kv[0]))
+        top_str = "、".join(f"「{w}」×{c}" for w, c in cj_hits[:4])
+        tips.append(
+            f"大厂黑话/论文腔偏密（共 {cj_total} 次：{top_str}），若非主角做专业技术答辩或行业介绍，建议换成接地气大白话"
         )
     contrast_matches: List[str] = []
     for pat in STYLE_RADAR_CONTRAST_PATTERNS:
@@ -572,10 +616,10 @@ def compute_book_word_bounds(book: Optional[Dict[str, Any]]) -> Dict[str, int]:
     custom_min = int(b.get("min_words_per_chapter") or 0)
     custom_max = int(b.get("max_words_per_chapter") or 0)
     if mode_id == "short_story":
-        min_w = custom_min if custom_min > 0 else max(1500, target_w - 300)
+        min_w = custom_min if custom_min > 0 else max(500, target_w - 300)
         max_w = custom_max if custom_max > 0 else (target_w + 600)
     else:
-        min_w = custom_min if custom_min > 0 else max(1500, target_w - 200)
+        min_w = custom_min if custom_min > 0 else max(500, target_w - 200)
         max_w = custom_max if custom_max > 0 else (target_w + 150)
     if max_w < min_w:
         max_w = min_w + 200
@@ -801,7 +845,7 @@ def evaluate_chapter_quality(
         "unverified_memes": unverified_memes[:6],
         "hook_warnings": hook_warnings[:4],
         "title_pattern_warnings": title_pattern_warnings[:4],
-        "style_radar": style_radar[:4],
+        "style_radar": style_radar[:6],
         "issues": issues,
     }
 

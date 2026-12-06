@@ -122,8 +122,10 @@ from app.meme_bridge import (
 )
 from app.writer import (
     STYLE_RADAR_CONTRAST_PATTERNS,
+    STYLE_RADAR_CORP_JARGON_WORDS,
     STYLE_RADAR_GROUP_WORDS,
     STYLE_RADAR_HYPERBOLE_WORDS,
+    STYLE_RADAR_MEME_CLICHE_WORDS,
     analyze_pacing_and_foreshadows,
     apply_state_diff_to_db,
     build_chapter_writing_prompts,
@@ -420,6 +422,7 @@ class SkillUpsertReq(BaseModel):
     rules_markdown: str = ""
     genres: List[str] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
+    category: str = "primary"  # "primary" (通用/主赛道) | "addon" (附加叠加)
 
 
 def _get_global_writing_rules() -> str:
@@ -436,16 +439,13 @@ def _is_custom_global_writing_rules() -> bool:
     return str(saved.get("global_writing_rules") or "").strip() != DEFAULT_GLOBAL_WRITING_RULES.strip()
 
 
-def _compose_skill_rules(
+def _compose_book_skill_rules(
     skill_preset_id: str,
     extra_skill_ids: Optional[List[str]] = None,
     combat_mode: str = "combat",
 ) -> str:
-    """4-layer non-overwriting Skill composition: Universal Global Rules + Dual-Track Global Rules + Primary Book Skill + Extra Stacked Skills."""
+    """Per-book dynamic Skill layers ONLY (Dual-Track + Primary Book Skill + Extra Stacked Skills)."""
     parts: List[str] = []
-    global_rules = _get_global_writing_rules()
-    if global_rules:
-        parts.append(global_rules)
     track_rules = GLOBAL_COMBAT_TRACK_RULES if str(combat_mode or "combat").strip().lower() == "combat" else GLOBAL_NON_COMBAT_TRACK_RULES
     parts.append(track_rules.strip())
 
@@ -463,16 +463,36 @@ def _compose_skill_rules(
     return "\n\n".join(parts)
 
 
+def _compose_skill_rules(
+    skill_preset_id: str,
+    extra_skill_ids: Optional[List[str]] = None,
+    combat_mode: str = "combat",
+) -> str:
+    """4-layer non-overwriting Skill composition: Universal Global Rules + Dual-Track Global Rules + Primary Book Skill + Extra Stacked Skills."""
+    parts: List[str] = []
+    global_rules = _get_global_writing_rules()
+    if global_rules:
+        parts.append(global_rules)
+    book_rules = _compose_book_skill_rules(skill_preset_id, extra_skill_ids, combat_mode=combat_mode)
+    if book_rules:
+        parts.append(book_rules)
+    return "\n\n".join(parts)
+
+
 class BookWizardReq(BaseModel):
     premise: str = Field(..., min_length=5, max_length=2000)
     mode: str = "serial"  # serial | short_story
     genre: str = "都市脑洞"
     skill_preset_id: str = "fanqie_brainhole"
+    extra_skill_ids: List[str] = Field(default_factory=list)
     combat_mode: Optional[str] = None
     min_emotion: Optional[int] = Field(default=None, ge=-5, le=-1)
     meme_intensity: str = "medium"
     meme_density: Optional[str] = None
-    target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
+    target_words_per_chapter: int = Field(default=2300, ge=500, le=10000)
+    min_words_per_chapter: int = Field(default=0, ge=0, le=10000)
+    max_words_per_chapter: int = Field(default=0, ge=0, le=15000)
+    signing_target_words: int = Field(default=150000, ge=10000, le=5000000)
     cover_style: str = "urban_neon"
 
 
@@ -487,10 +507,10 @@ class BookCreateReq(BaseModel):
     meme_intensity: str = "medium"
     meme_density: Optional[str] = None
     meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
-    target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
-    min_words_per_chapter: int = Field(default=0, ge=0, le=5000)
-    max_words_per_chapter: int = Field(default=0, ge=0, le=8000)
-    signing_target_words: int = Field(default=150000, ge=10000, le=1000000)
+    target_words_per_chapter: int = Field(default=2300, ge=500, le=10000)
+    min_words_per_chapter: int = Field(default=0, ge=0, le=10000)
+    max_words_per_chapter: int = Field(default=0, ge=0, le=15000)
+    signing_target_words: int = Field(default=150000, ge=10000, le=5000000)
     blurb: str = ""
     tags: List[str] = Field(default_factory=list)
     premise: str = ""
@@ -515,10 +535,10 @@ class BookUpdateReq(BaseModel):
     meme_intensity: Optional[str] = None
     meme_density: Optional[str] = None
     meme_cooldown_chapters: Optional[int] = Field(default=None, ge=0, le=100)
-    target_words_per_chapter: Optional[int] = Field(default=None, ge=1000, le=5000)
-    min_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=5000)
-    max_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=8000)
-    signing_target_words: Optional[int] = Field(default=None, ge=10000, le=1000000)
+    target_words_per_chapter: Optional[int] = Field(default=None, ge=500, le=10000)
+    min_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=10000)
+    max_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=15000)
+    signing_target_words: Optional[int] = Field(default=None, ge=10000, le=5000000)
     blurb: Optional[str] = None
     tags: Optional[List[str]] = None
     premise: Optional[str] = None
@@ -787,10 +807,10 @@ class AgentBookInitReq(BaseModel):
     meme_intensity: str = "medium"
     meme_density: Optional[str] = None
     meme_cooldown_chapters: int = Field(default=15, ge=0, le=100)
-    target_words_per_chapter: int = Field(default=2300, ge=1000, le=5000)
-    min_words_per_chapter: int = Field(default=0, ge=0, le=5000)
-    max_words_per_chapter: int = Field(default=0, ge=0, le=8000)
-    signing_target_words: int = Field(default=150000, ge=10000, le=1000000)
+    target_words_per_chapter: int = Field(default=2300, ge=500, le=10000)
+    min_words_per_chapter: int = Field(default=0, ge=0, le=10000)
+    max_words_per_chapter: int = Field(default=0, ge=0, le=15000)
+    signing_target_words: int = Field(default=150000, ge=10000, le=5000000)
     blurb: str = ""
     tags: List[str] = Field(default_factory=list)
     premise: str = ""
@@ -1023,8 +1043,15 @@ def test_meme_kb():
 
 
 @app.get("/api/skills", dependencies=[Depends(verify_read_auth)])
-def get_skills(genre: str = Query(default="", description="可选：按书本题材筛选并优先排序匹配的 Skill")):
-    items = list_skill_presets()
+def get_skills(
+    genre: str = Query(default="", description="可选：按书本题材筛选并优先排序匹配的 Skill"),
+    category: str = Query(default="", description="可选：按归属分类筛选 primary（通用/主赛道）或 addon（附加叠加）"),
+):
+    all_items = list_skill_presets()
+    primary_cnt = sum(1 for x in all_items if x.get("category") != "addon")
+    addon_cnt = sum(1 for x in all_items if x.get("category") == "addon")
+    cat_filter = category.strip().lower()
+    items = [x for x in all_items if not cat_filter or x.get("category") == cat_filter]
     g = genre.strip()
     if g:
         for it in items:
@@ -1032,6 +1059,8 @@ def get_skills(genre: str = Query(default="", description="可选：按书本题
         items.sort(key=lambda x: (not x.get("matched", False)))
     return {
         "items": items,
+        "primary_count": primary_cnt,
+        "addon_count": addon_cnt,
         "global_writing_rules": _get_global_writing_rules(),
         "is_custom_global_rules": _is_custom_global_writing_rules(),
     }
@@ -1133,7 +1162,7 @@ def init_book_wizard(req: BookWizardReq, bg: BackgroundTasks):
 
     def _job() -> Dict[str, Any]:
         eff_cm = req.combat_mode or infer_default_combat_mode(req.genre)
-        skill_rules = _compose_skill_rules(req.skill_preset_id, combat_mode=eff_cm)
+        skill_rules = _compose_skill_rules(req.skill_preset_id, req.extra_skill_ids, combat_mode=eff_cm)
         bp = generate_book_blueprint(
             premise=req.premise,
             mode=req.mode,
@@ -1149,10 +1178,14 @@ def init_book_wizard(req: BookWizardReq, bg: BackgroundTasks):
                 "mode": req.mode,
                 "genre": req.genre,
                 "skill_preset_id": req.skill_preset_id,
+                "extra_skill_ids": req.extra_skill_ids,
                 "combat_mode": eff_cm,
                 "min_emotion": req.min_emotion,
                 "meme_density": req.meme_density or req.meme_intensity,
                 "target_words_per_chapter": req.target_words_per_chapter,
+                "min_words_per_chapter": req.min_words_per_chapter,
+                "max_words_per_chapter": req.max_words_per_chapter,
+                "signing_target_words": req.signing_target_words,
                 "blurb": bp.get("blurb") or "",
                 "tags": bp.get("tags") or [],
                 "premise": req.premise,
@@ -1720,14 +1753,20 @@ def deep_review_chapter_job(chapter_id: int, bg: BackgroundTasks):
 # ---------- Server Writing Agent Full Protocol (Least-Privilege: verify_writer_auth) ----------
 
 
-def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Dict[str, Any]:
+def _assemble_agent_writing_pack(
+    ch: Dict[str, Any],
+    meme_query: str = "",
+    include_prompts: bool = True,
+) -> Dict[str, Any]:
     book = get_book(ch["book_id"])
     if not book:
         raise HTTPException(status_code=404, detail="未找到所属书籍")
     extra_sids = book.get("extra_skill_ids") or []
-    skill_rules = _compose_skill_rules(
+    global_rules = _get_global_writing_rules()
+    book_skill_rules = _compose_book_skill_rules(
         book["skill_preset_id"], extra_sids, combat_mode=book.get("combat_mode", "combat")
     )
+    skill_rules = "\n\n".join(p for p in (global_rules, book_skill_rules) if p)
     chapters = list_chapters(book["id"])
     characters = list_characters(book["id"])
     foreshadows = list_foreshadows(book["id"])
@@ -1780,7 +1819,7 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         if unwritten_cnt <= 2
         else ""
     )
-    return {
+    pack: Dict[str, Any] = {
         "ok": True,
         "has_task": True,
         "dispatch_reason": ch.get("dispatch_reason") or "",
@@ -1791,6 +1830,8 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "volumes": volumes,
         "factions": factions,
         "applied_skill_ids": [book["skill_preset_id"], *[s for s in extra_sids if s != book["skill_preset_id"]]],
+        "global_rules": global_rules,
+        "book_skill_rules": book_skill_rules,
         "skill_rules": skill_rules,
         "memory_context": prompts["memory_context"],
         "memory_stats": prompts.get("memory_stats") or {},
@@ -1807,9 +1848,11 @@ def _assemble_agent_writing_pack(ch: Dict[str, Any], meme_query: str = "") -> Di
         "inflight_demoted_count": meme_res.get("inflight_demoted_count", 0),
         "banned_cliches": AI_WEBNOVEL_CLICHES,
         "banned_names": BANNED_OVERUSED_NAMES,
-        "system_prompt": prompts["system_prompt"],
-        "user_prompt": prompts["user_prompt"],
     }
+    if include_prompts:
+        pack["system_prompt"] = prompts["system_prompt"]
+        pack["user_prompt"] = prompts["user_prompt"]
+    return pack
 
 
 @app.get("/api/agent/lint-rules", dependencies=[Depends(verify_read_auth)])
@@ -1843,6 +1886,8 @@ def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
         "style_radar_hyperbole_words": list(STYLE_RADAR_HYPERBOLE_WORDS),
         "style_radar_group_words": list(STYLE_RADAR_GROUP_WORDS),
         "style_radar_contrast_patterns": list(STYLE_RADAR_CONTRAST_PATTERNS),
+        "style_radar_meme_cliche_words": list(STYLE_RADAR_MEME_CLICHE_WORDS),
+        "style_radar_corp_jargon_words": list(STYLE_RADAR_CORP_JARGON_WORDS),
         "recent_chapter_tic_counts": recent_tic_counts,
         "known_character_names": known_character_names,
         "word_bounds": word_bounds,
@@ -2023,21 +2068,26 @@ def agent_add_timeline(book_id: int, req: TimelineEventReq):
 def agent_next_writing_task(
     book_id: Optional[int] = Query(default=None),
     meme_query: str = Query(default=""),
+    include_prompts: bool = Query(default=True),
 ):
     """Single-call endpoint for external Server Writing Agents: returns the next unwritten chapter + full memory & meme pack."""
     ch = get_next_unwritten_chapter(book_id=book_id)
     if not ch:
         return {"ok": True, "has_task": False, "chapter": None}
-    return _assemble_agent_writing_pack(ch, meme_query=meme_query)
+    return _assemble_agent_writing_pack(ch, meme_query=meme_query, include_prompts=include_prompts)
 
 
 @app.get("/api/agent/writing-pack/{chapter_id}", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
-def agent_writing_pack_by_id(chapter_id: int, meme_query: str = Query(default="")):
+def agent_writing_pack_by_id(
+    chapter_id: int,
+    meme_query: str = Query(default=""),
+    include_prompts: bool = Query(default=True),
+):
     """Return full memory + Skill + meme-kb writing pack for a specific chapter ID."""
     ch = get_chapter(chapter_id)
     if not ch:
         raise HTTPException(status_code=404, detail="未找到该章节")
-    return _assemble_agent_writing_pack(ch, meme_query=meme_query)
+    return _assemble_agent_writing_pack(ch, meme_query=meme_query, include_prompts=include_prompts)
 
 
 @app.post("/api/agent/submit-chapter/{chapter_id}", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
