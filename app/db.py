@@ -366,16 +366,27 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE characters ADD COLUMN affinity_type TEXT NOT NULL DEFAULT 'romance'")
         if "affinity_stage" not in char_cols:
             conn.execute("ALTER TABLE characters ADD COLUMN affinity_stage TEXT NOT NULL DEFAULT ''")
+        if "is_protagonist" not in char_cols:
+            conn.execute("ALTER TABLE characters ADD COLUMN is_protagonist INTEGER NOT NULL DEFAULT 0")
+            # Backfill explicit protagonist flag ONLY for exact protagonist self-roles (never fuzzy '%男主%')
+            for cr in conn.execute("SELECT id, role FROM characters").fetchall():
+                if is_protagonist_role(cr["role"] or ""):
+                    conn.execute("UPDATE characters SET is_protagonist = 1 WHERE id = ?", (int(cr["id"]),))
 
         if added_char_tier or added_char_last_seen:
             _backfill_characters_in_conn(conn, promote_core=added_char_tier, scan_chapters=added_char_last_seen)
         # Idempotently normalize legacy Chinese character.status values (e.g. '活跃') to canonical English enum
         _normalize_existing_character_statuses_in_conn(conn)
-        # Idempotently clear any erroneously stored affinity on protagonist characters
-        conn.execute(
-            "UPDATE characters SET affinity = -1, affinity_stage = '' "
-            "WHERE (role LIKE '%主角%' OR role LIKE '%男主%') AND (affinity >= 0 OR affinity_stage != '')"
-        )
+        # Idempotently clear any erroneously stored affinity ONLY on true protagonist characters
+        # (never fuzzy-match '%男主%' so female-lead love interests & their friends/relatives keep affinity!)
+        for cr in conn.execute(
+            "SELECT id, role, is_protagonist FROM characters WHERE affinity >= 0 OR affinity_stage != ''"
+        ).fetchall():
+            if bool(cr["is_protagonist"]) or is_protagonist_role(cr["role"] or ""):
+                conn.execute(
+                    "UPDATE characters SET affinity = -1, affinity_stage = '', is_protagonist = 1 WHERE id = ?",
+                    (int(cr["id"]),),
+                )
         # Idempotently normalize any non-standard chapter scene_tags to canonical 10 CHAPTER_SCENES
         _normalize_existing_chapter_scene_tags_in_conn(conn)
 
@@ -849,16 +860,39 @@ def _is_core_role(role: str) -> bool:
     return any(k in r for k in ("主角", "男主", "女主", "核心", "protagonist", "main"))
 
 
+_PROTAGONIST_EXACT_TOKENS = frozenset({"主角", "第一主角", "男主角", "女主角", "protagonist"})
+_PROTAGONIST_RELATION_SUFFIXES = (
+    "好友", "死党", "闺蜜", "亲友", "妹妹", "弟弟", "哥哥", "姐姐", "父亲", "母亲", "父母",
+    "舍友", "室友", "情敌", "助手", "跟班", "师父", "师尊", "徒弟", "上司", "下属", "邻居", "宿敌", "前任",
+)
+
+
 def is_protagonist_role(role: str) -> bool:
+    """Exact protagonist detection: matches explicit protagonist self-roles (主角/主角·男主/主角·女主/男主角/女主角),
+    NEVER fuzzy-matches female-lead love interests (男主/男主·校草) or relatives/friends (男主好友/主角死党)."""
     r = str(role or "").strip()
-    return ("主角" in r) or ("男主" in r)
+    if not r:
+        return False
+    if any(sfx in r for sfx in _PROTAGONIST_RELATION_SUFFIXES):
+        return False
+    tokens = [t.strip().lower() for t in re.split(r"[/／|｜·、,，\s()（）【】\[\]]+", r) if t.strip()]
+    return any(t in _PROTAGONIST_EXACT_TOKENS for t in tokens)
+
+
+def _is_love_interest_role(role: str) -> bool:
+    r = str(role or "").strip()
+    if not r or is_protagonist_role(r) or any(sfx in r for sfx in _PROTAGONIST_RELATION_SUFFIXES):
+        return False
+    return any(k in r for k in ("女主", "男主", "后宫", "红颜", "道侣", "青梅", "竹马", "官配", "恋爱对象"))
 
 
 def is_heroine_or_core_bond_role(role: str) -> bool:
     r = str(role or "").strip()
     if is_protagonist_role(r):
         return False
-    return any(k in r for k in ("女主", "后宫", "红颜", "道侣", "青梅", "核心羁绊", "羁绊"))
+    if _is_love_interest_role(r):
+        return True
+    return any(k in r for k in ("核心羁绊", "羁绊"))
 
 
 def is_inactive_char_status(status: str) -> bool:
@@ -880,7 +914,7 @@ def infer_affinity_type(role: str) -> str:
     r = str(role or "")
     if any(k in r for k in ("反派", "敌", "死敌", "宿敌", "boss", "BOSS")):
         return "rivalry"
-    if any(k in r for k in ("女主", "后宫", "红颜", "道侣", "青梅")):
+    if _is_love_interest_role(r):
         return "romance"
     return "bond"
 
@@ -936,7 +970,7 @@ def _character_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["last_seen_chapter"] = int(d.get("last_seen_chapter") or 0)
     raw_aff = d.get("affinity")
     aff = -1 if raw_aff is None else int(raw_aff)
-    is_protag = is_protagonist_role(d.get("role", ""))
+    is_protag = bool(d.get("is_protagonist")) or is_protagonist_role(d.get("role", ""))
     d["is_protagonist"] = is_protag
     if is_protag:
         d["affinity"] = -1
@@ -1188,7 +1222,10 @@ def upsert_character_with_diff(
                     norm_status_in = ""
                 realm_in = ""
             eff_role = str(data.get("role") or ex.get("role") or "")
-            is_protag = is_protagonist_role(eff_role) or bool(data.get("is_protagonist"))
+            if data.get("is_protagonist") is not None:
+                is_protag = bool(data.get("is_protagonist")) or is_protagonist_role(eff_role)
+            else:
+                is_protag = bool(ex.get("is_protagonist")) or is_protagonist_role(eff_role)
             old_aff = int(ex.get("affinity", -1))
             in_atype = str(data.get("affinity_type") or "").strip().lower()
             final_atype = in_atype if in_atype in VALID_AFFINITY_TYPES else str(ex.get("affinity_type") or infer_affinity_type(eff_role))
@@ -1238,6 +1275,7 @@ def upsert_character_with_diff(
                     affinity = ?,
                     affinity_type = ?,
                     affinity_stage = ?,
+                    is_protagonist = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -1259,6 +1297,7 @@ def upsert_character_with_diff(
                     final_aff,
                     final_atype,
                     final_stage,
+                    1 if is_protag else 0,
                     ts,
                     existing_row["id"],
                 ),
@@ -1284,7 +1323,8 @@ def upsert_character_with_diff(
         last_seen_val = max(int(data.get("last_seen_chapter") or 0), chapter_no)
         raw_atype_in = str(data.get("affinity_type") or "").strip().lower()
         atype_init = raw_atype_in if raw_atype_in in VALID_AFFINITY_TYPES else infer_affinity_type(role_val)
-        if is_protagonist_role(role_val) or bool(data.get("is_protagonist")):
+        is_protag_init = is_protagonist_role(role_val) or bool(data.get("is_protagonist"))
+        if is_protag_init:
             aff_init = -1
             stage_init = ""
         else:
@@ -1293,7 +1333,7 @@ def upsert_character_with_diff(
                 aff_init = -1 if v_aff < 0 else min(100, v_aff)
             elif data.get("affinity_delta") is not None and int(data["affinity_delta"]) != 0:
                 aff_init = max(0, min(100, 15 + max(-20, min(20, int(data["affinity_delta"])))))
-            elif any(k in role_val for k in ("女主", "后宫", "红颜", "道侣", "青梅")):
+            elif _is_love_interest_role(role_val):
                 aff_init = 20
             else:
                 aff_init = -1
@@ -1305,8 +1345,8 @@ def upsert_character_with_diff(
                 book_id, name, role, personality, appearance, realm_or_level,
                 location, relationships, items_or_abilities, status, notes,
                 tier, aliases, stats_json, milestones, last_seen_chapter,
-                affinity, affinity_type, affinity_stage, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                affinity, affinity_type, affinity_stage, is_protagonist, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 book_id,
@@ -1328,6 +1368,7 @@ def upsert_character_with_diff(
                 aff_init,
                 atype_init,
                 stage_init,
+                1 if is_protag_init else 0,
                 ts,
                 ts,
             ),
@@ -1391,7 +1432,13 @@ def update_character(char_id: int, patch: Dict[str, Any], db_path: Optional[str]
         sets.append("last_seen_chapter = ?")
         vals.append(max(0, int(patch["last_seen_chapter"])))
     eff_role = str(patch.get("role") if patch.get("role") is not None else existing.get("role") or "").strip()
-    if is_protagonist_role(eff_role) or bool(patch.get("is_protagonist")):
+    if patch.get("is_protagonist") is not None:
+        eff_is_protag = bool(patch.get("is_protagonist")) or is_protagonist_role(eff_role)
+        sets.append("is_protagonist = ?")
+        vals.append(1 if eff_is_protag else 0)
+    else:
+        eff_is_protag = bool(existing.get("is_protagonist")) or is_protagonist_role(eff_role)
+    if eff_is_protag:
         if int(existing.get("affinity", -1)) >= 0 or str(existing.get("affinity_stage") or "") or any(
             patch.get(k) is not None for k in ("affinity", "affinity_delta", "affinity_stage")
         ):

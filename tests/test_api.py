@@ -2906,6 +2906,63 @@ def test_skill_primary_addon_split_and_custom_word_counts(client: TestClient):
     lr2 = client.get(f"/api/agent/lint-rules?book_id={b_item['id']}", headers=admin_h).json()
     assert lr2["word_bounds"] == {"min": 1000, "max": 1350, "target": 1200}
 
+    # 3. Female-lead protagonist exact-lock check:
+    #    - Protagonist (role="主角" or explicit is_protagonist=True) stays locked at affinity=-1
+    #    - Female-lead love interest (role="男主" / "男主/腹黑校草") & relatives (role="男主好友" / "主角死党") MUST keep affinity!
+    fbk = client.post(
+        "/api/books",
+        headers=admin_h,
+        json={"title": "女频校园甜宠测试", "genre": "现言甜宠", "skill_preset_id": "fanqie_female_gossip", "combat_mode": "non_combat"},
+    ).json()["item"]
+    fl_protag = client.post(
+        f"/api/books/{fbk['id']}/characters",
+        headers=admin_h,
+        json={"name": "许知夏", "role": "主角/女主", "is_protagonist": True, "affinity": 95},
+    ).json()["item"]
+    assert fl_protag["is_protagonist"] is True
+    assert fl_protag["affinity"] == -1
+    assert fl_protag["affinity_stage"] == ""
+
+    fl_ml = client.post(
+        f"/api/books/{fbk['id']}/characters",
+        headers=admin_h,
+        json={"name": "周屿白", "role": "男主/腹黑学神", "affinity": 52, "affinity_stage": "暧昧升温"},
+    ).json()["item"]
+    assert fl_ml["is_protagonist"] is False
+    assert fl_ml["affinity"] == 52
+    assert fl_ml["affinity_type"] == "romance"
+    assert fl_ml["affinity_stage"] == "暧昧升温"
+
+    fl_ml_friend = client.post(
+        f"/api/books/{fbk['id']}/characters",
+        headers=admin_h,
+        json={"name": "江澈", "role": "男主好友", "affinity": 35, "affinity_type": "bond"},
+    ).json()["item"]
+    assert fl_ml_friend["is_protagonist"] is False
+    assert fl_ml_friend["affinity"] == 35
+    assert fl_ml_friend["affinity_type"] == "bond"
+
+    fl_protag_bestie = client.post(
+        f"/api/books/{fbk['id']}/characters",
+        headers=admin_h,
+        json={"name": "林妙妙", "role": "主角闺蜜", "affinity": 78, "affinity_type": "bond"},
+    ).json()["item"]
+    assert fl_protag_bestie["is_protagonist"] is False
+    assert fl_protag_bestie["affinity"] == 78
+
+    # Ensure memory context also renders female-lead ML's romance affinity bar (not skipped by fuzzy "男主" filter)
+    from app.writer import build_memory_context_v3
+    mem_txt, _ = build_memory_context_v3(
+        book=fbk,
+        chapters=[],
+        characters=[fl_protag, fl_ml, fl_ml_friend, fl_protag_bestie],
+        foreshadows=[],
+        target_chapter_no=1,
+    )
+    assert "💘亲密度:52/100" in mem_txt
+    assert "🤝羁绊忠诚:35/100" in mem_txt
+    assert "🤝羁绊忠诚:78/100" in mem_txt
+
 
 
 

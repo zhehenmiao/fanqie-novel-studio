@@ -292,7 +292,7 @@ def run_post_submit_maintenance(
                 "  }\n"
                 "}\n"
                 "严禁把路人甲/保安/服务员/黑衣人等泛称龙套加入 character_updates；仅提取真正有姓名且有状态变化的角色。\n"
-                "【亲密度/关系值铁律】1) 严禁给「主角/男主」本人输出 affinity_delta / affinity_stage（恒填 0 与空字符串）；"
+                "【亲密度/关系值铁律】1) 严禁给本书视角核心「主角」本人（is_protagonist=true 或 role=主角）输出 affinity_delta / affinity_stage（恒填 0 与空字符串）；注意女频书的恋爱对象「男主」及其亲友允许正常记录亲密度，切勿误锁！"
                 "2) 对于档案中 affinity == -1（未开启追踪）的普通配角或反派，默认保持 affinity_delta: 0 与空 affinity_stage，不自动新开亲密度条；仅对已有亲密度（affinity >= 0）或明确标注为女主/核心羁绊的角色才输出关系增减。\n"
                 + track_audit_hint
                 + hist_audit_hint
@@ -343,8 +343,8 @@ def run_post_submit_maintenance(
                     eff_role = str((existing or {}).get("role") or safe_cu.get("role") or "").strip()
                     in_role = str(safe_cu.get("role") or "").strip()
 
-                    # Guardrail 4a: Never write affinity / affinity_stage for protagonist (role containing 主角 / 男主)
-                    if is_protagonist_role(eff_role) or is_protagonist_role(in_role):
+                    # Guardrail 4a: Never write affinity / affinity_stage for the true protagonist (explicit flag or exact protagonist role)
+                    if bool((existing or {}).get("is_protagonist")) or is_protagonist_role(eff_role) or is_protagonist_role(in_role):
                         for _ak in ("affinity", "affinity_delta", "affinity_type", "affinity_stage"):
                             safe_cu.pop(_ak, None)
                     # Guardrail 4b: Do NOT auto-open affinity bar on untracked (affinity == -1) ordinary supporting/villain characters;

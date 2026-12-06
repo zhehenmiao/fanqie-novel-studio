@@ -37,6 +37,7 @@ from app.db import (
     create_timeline_event,
     get_all_app_settings,
     is_inactive_char_status,
+    is_protagonist_role,
     list_characters,
     list_foreshadows,
     touch_foreshadow,
@@ -883,7 +884,7 @@ def _format_character_card(c: Dict[str, Any], recall_tag: str = "") -> str:
         bits.append(f"关系:{str(c['relationships'])[:100]}")
     role_txt = str(c.get("role") or "")
     aff = int(c.get("affinity", -1)) if c.get("affinity") is not None else -1
-    if aff >= 0 and ("主角" not in role_txt) and ("男主" not in role_txt):
+    if aff >= 0 and not bool(c.get("is_protagonist")) and not is_protagonist_role(role_txt):
         atype = str(c.get("affinity_type") or "romance")
         aff_prefix = {"romance": "💘亲密度", "bond": "🤝羁绊忠诚", "rivalry": "⚔️仇恨敌意"}.get(atype, "💘亲密度")
         stage_s = str(c.get("affinity_stage") or "").strip()
