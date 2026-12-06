@@ -514,6 +514,11 @@ STYLE_RADAR_GROUP_WORDS = (
     "纷纷点头",
     "一齐",
 )
+STYLE_RADAR_CONTRAST_PATTERNS = (
+    r"不是[^，。！？\n]{1,18}[，,]?而是",
+    r"不仅仅?[^，。！？\n]{1,18}[，,]?更是?",
+    r"与其说[^，。！？\n]{1,18}[，,]?不如说",
+)
 
 
 def detect_style_radar(content: str) -> List[str]:
@@ -536,6 +541,25 @@ def detect_style_radar(content: str) -> List[str]:
         tips.append(
             f"多人群体打包描写偏多（共 {grp_total} 次：{top_str}），建议给配角/女主拆出各自的微动作或反应，避免沦为背景板"
         )
+    contrast_matches: List[str] = []
+    for pat in STYLE_RADAR_CONTRAST_PATTERNS:
+        contrast_matches.extend(re.findall(pat, text))
+    if len(contrast_matches) >= 3:
+        sample_c = "、".join(f"「{m[:14]}」" for m in contrast_matches[:3])
+        tips.append(
+            f"翻译腔/假对比句式偏密（共 {len(contrast_matches)} 处：{sample_c}），若删掉前半句不影响语义建议直说动作或事实"
+        )
+    paras = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
+    if len(paras) >= 15:
+        p_lens = [len(re.sub(r"\s+", "", p)) for p in paras]
+        avg_len = sum(p_lens) / len(p_lens)
+        stdev_len = (sum((x - avg_len) ** 2 for x in p_lens) / len(p_lens)) ** 0.5
+        short_ratio = sum(1 for x in p_lens if x <= 18) / len(p_lens)
+        mid_ratio = sum(1 for x in p_lens if 40 <= x <= 95) / len(p_lens)
+        if stdev_len < 15.0 and short_ratio < 0.08 and mid_ratio >= 0.70:
+            tips.append(
+                f"段落长度偏均匀「AI节拍器」（标准差 {stdev_len:.1f}，极短句占比 {short_ratio * 100:.0f}%），建议穿插若干 5~18 字极短断句或动作打断拉出呼吸起伏"
+            )
     return tips
 
 

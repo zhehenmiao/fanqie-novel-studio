@@ -2531,9 +2531,11 @@ def test_global_rules_one_click_reset_and_nonblocking_style_radar(client: TestCl
     for i in range(50):
         lc = lead_chars[i % len(lead_chars)]
         paras.append(f"{lc}姓掌柜把算盘拨得噼啪响，第{i + 1}笔货款清清楚楚写在账本上，窗外雨点砸在青石阶上溅起水花。")
-    # Inject 4 macro-hyperbole words + 2 group-packaging phrases while keeping prose clean otherwise
+    # Inject 4 macro-hyperbole words + 2 group-packaging phrases + 3 false-contrast patterns
+    # while all 50 paragraphs stay uniform mid-length (triggering the AI metronome burstiness tip too)
     paras[0] += "剑气万丈冲天，轰然震落瓦片，骤然刮起千里寒风。"
     paras[1] += "众人齐齐抬头，几名弟子异口同声喊出声来。"
+    paras[2] += "这不是查账，而是敲打；这不仅仅是一本旧账，更是一道催命符；与其说是核对，不如说是试探。"
     paras[-1] += "「你真以为这本假账能瞒得过今夜的查验？」"
     content = "\n\n".join(paras)
 
@@ -2544,14 +2546,29 @@ def test_global_rules_one_click_reset_and_nonblocking_style_radar(client: TestCl
     assert qr["level"] == "green"
     assert qr["score"] == 100
     assert qr["issues"] == []
-    assert len(qr["style_radar"]) == 2
+    assert len(qr["style_radar"]) == 4
     assert any("宏观夸张词" in t for t in qr["style_radar"])
     assert any("多人群体打包" in t for t in qr["style_radar"])
+    assert any("翻译腔/假对比" in t for t in qr["style_radar"])
+    assert any("AI节拍器" in t for t in qr["style_radar"])
 
-    # 5. lint-rules endpoint exposes the authoritative style radar word lists too
+    # Adding snappy short beat paragraphs eliminates the AI metronome warning
+    varied_paras = list(paras)
+    for idx in (4, 10, 16, 22, 28):
+        varied_paras[idx] = "门锁咔哒响了一声。"
+    qr_varied = evaluate_chapter_quality(
+        chapter={"chapter_no": 1, "title": "旧账新算", "content": "\n\n".join(varied_paras)},
+        book={"mode": "serial", "target_words_per_chapter": 2300},
+    )
+    assert qr_varied["level"] == "green"
+    assert qr_varied["score"] == 100
+    assert not any("AI节拍器" in t for t in qr_varied["style_radar"])
+
+    # 5. lint-rules endpoint exposes the authoritative style radar word lists & contrast patterns too
     lr = client.get("/api/agent/lint-rules", headers=admin_h).json()
     assert "万丈" in lr["style_radar_hyperbole_words"]
     assert "齐齐" in lr["style_radar_group_words"]
+    assert len(lr["style_radar_contrast_patterns"]) >= 3
 
 
 def test_legacy_volume_title_backfill_and_word_bounds_single_source_of_truth(client: TestClient):

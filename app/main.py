@@ -121,6 +121,7 @@ from app.meme_bridge import (
     update_meme_study_note_via_bridge,
 )
 from app.writer import (
+    STYLE_RADAR_CONTRAST_PATTERNS,
     STYLE_RADAR_GROUP_WORDS,
     STYLE_RADAR_HYPERBOLE_WORDS,
     analyze_pacing_and_foreshadows,
@@ -1841,6 +1842,7 @@ def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
         },
         "style_radar_hyperbole_words": list(STYLE_RADAR_HYPERBOLE_WORDS),
         "style_radar_group_words": list(STYLE_RADAR_GROUP_WORDS),
+        "style_radar_contrast_patterns": list(STYLE_RADAR_CONTRAST_PATTERNS),
         "recent_chapter_tic_counts": recent_tic_counts,
         "known_character_names": known_character_names,
         "word_bounds": word_bounds,
