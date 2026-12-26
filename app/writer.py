@@ -445,53 +445,73 @@ def _clean_chapter_title_text(title: str) -> str:
     return t
 
 
+SKIP_LEAD_CHARS = ("“", '"', "「", "『", "（", "(", "【", "[", "《", "—", "-", ">", "·", "•")
+_FLEXIBLE_MEME_STUDY_HINTS = ("句式", "变形", "造名", "意会", "活学活用", "严禁死板照搬", "切忌照搬", "灵活化用")
+
+
 def check_title_pattern_warnings(
     recent_titles: List[str],
     candidate_titles: Optional[List[str]] = None,
 ) -> List[str]:
-    """#4 Detect implicit title template repetition across the trailing 10-chapter window."""
-    seq = [_clean_chapter_title_text(t) for t in (recent_titles or []) if _clean_chapter_title_text(t)]
-    if candidate_titles:
-        seq.extend([_clean_chapter_title_text(t) for t in candidate_titles if _clean_chapter_title_text(t)])
+    """#4 + #21 Detect title template repetition using trailing streaks ending in candidate titles (zero lag on short fixes)."""
+    prev_clean = [_clean_chapter_title_text(t) for t in (recent_titles or []) if _clean_chapter_title_text(t)]
+    cand_clean = [_clean_chapter_title_text(t) for t in (candidate_titles or []) if _clean_chapter_title_text(t)]
+    seq = prev_clean + cand_clean
     window = seq[-10:]
     if len(window) < 2:
         return []
 
+    cand_len = len(cand_clean)
+    # Index inside `window` where candidate titles begin (if single-chapter submit, checks trailing streak at window[-1])
+    cand_start_in_win = max(0, len(window) - cand_len) if cand_len > 0 else 0
+
     warnings: List[str] = []
 
-    def _max_streak(pred) -> int:
+    def _active_streak(pred) -> int:
+        if cand_len == 1:
+            # Single-chapter submission: strictly count trailing streak ending at this chapter (#21)
+            cur = 0
+            for item in reversed(window):
+                if pred(item):
+                    cur += 1
+                else:
+                    break
+            return cur
+        # Batch outlines or whole-window audit: longest streak that ends inside the candidate slice
         best = cur = 0
-        for item in window:
+        for idx, item in enumerate(window):
             if pred(item):
                 cur += 1
-                best = max(best, cur)
+                if idx >= cand_start_in_win:
+                    best = max(best, cur)
             else:
                 cur = 0
         return best
 
-    # 1. Comma split (X，Y): >=3 consecutive OR >40% in last 10 (when >=5 titles)
+    # 1. Comma split (X，Y): >=3 consecutive ending in candidate OR >40% in last 10 (when candidate itself has comma)
     is_comma = lambda s: ("，" in s) or ("," in s)
-    comma_streak = _max_streak(is_comma)
+    comma_streak = _active_streak(is_comma)
     comma_cnt = sum(1 for s in window if is_comma(s))
+    cand_has_comma = True if cand_len == 0 else any(is_comma(s) for s in cand_clean)
     if comma_streak >= 3:
         warnings.append(f"标题句式模板化：连续 {comma_streak} 章使用逗号二分句（X，Y），建议穿插 4~6 字短钩子或人物原话金句")
-    elif len(window) >= 5 and (comma_cnt / len(window)) > 0.40:
+    elif len(window) >= 5 and cand_has_comma and (comma_cnt / len(window)) > 0.40:
         warnings.append(f"标题句式偏单一：近 {len(window)} 章有 {comma_cnt} 章为逗号二分句（占比 {int(comma_cnt * 100 / len(window))}% > 40%），请轮换短钩子/动作白描")
 
-    # 2. High-frequency connectors (和/与/顺手/竟): >=2 consecutive
+    # 2. High-frequency connectors (和/与/顺手/竟): >=2 consecutive ending in candidate
     for kw in ("顺手", "竟", "和", "与"):
-        st = _max_streak(lambda s, k=kw: k in s)
+        st = _active_streak(lambda s, k=kw: k in s)
         if st >= 2:
             warnings.append(f"标题高频连接词重复：连续 {st} 章包含「{kw}」，请换用干脆动词或反差短句")
             break
 
-    # 3. Colon structure (X：Y): >=2 consecutive
-    colon_streak = _max_streak(lambda s: ("：" in s) or (":" in s))
+    # 3. Colon structure (X：Y): >=2 consecutive ending in candidate
+    colon_streak = _active_streak(lambda s: ("：" in s) or (":" in s))
     if colon_streak >= 2:
         warnings.append(f"标题冒号结构重复：连续 {colon_streak} 章使用「X：Y」冒号式标题，请改换自然短句")
 
-    # 4. >=5 consecutive long titles (>8 chars) lacking 4-6 char short hooks
-    long_streak = _max_streak(lambda s: len(s) > 8)
+    # 4. >=5 consecutive long titles (>8 chars) ending in candidate (#21: immediately clears when a <=8 char title is submitted!)
+    long_streak = _active_streak(lambda s: len(s) > 8)
     if long_streak >= 5:
         warnings.append(f"标题节奏偏长：连续 {long_streak} 章均超过 8 字，缺少 4~6 字反差短钩子调节点击节奏")
 
@@ -624,7 +644,9 @@ def compute_book_word_bounds(book: Optional[Dict[str, Any]]) -> Dict[str, int]:
         max_w = custom_max if custom_max > 0 else (target_w + 150)
     if max_w < min_w:
         max_w = min_w + 200
-    return {"min": min_w, "max": max_w, "target": target_w}
+    raw_cb = b.get("climax_max_words_bonus")
+    climax_bonus = max(0, int(raw_cb)) if raw_cb is not None else 150
+    return {"min": min_w, "max": max_w, "target": target_w, "climax_bonus": climax_bonus}
 
 
 def evaluate_chapter_quality(
@@ -633,13 +655,33 @@ def evaluate_chapter_quality(
     recent_chapters: Optional[List[Dict[str, Any]]] = None,
     known_character_names: Optional[List[str]] = None,
     raw_content: Optional[str] = None,
+    meme_metadata: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Audit chapter prose with per-book strict word bounds, Markdown/SFX hard gates & pinpoint diagnostics."""
+    """Audit chapter prose with per-book strict word bounds, climax elastic ceiling, Markdown/SFX hard gates & pinpoint diagnostics."""
     content = str(chapter.get("content") or "").strip()
     md_source = str(raw_content if raw_content is not None else content).strip()
     wc = count_chinese_words(content)
     bounds = compute_book_word_bounds(book)
-    min_w, max_w, target_w = bounds["min"], bounds["max"], bounds["target"]
+    min_w, base_max_w, target_w = bounds["min"], bounds["max"], bounds["target"]
+    climax_bonus = int(bounds.get("climax_bonus") or 0)
+
+    # #19 Climax elastic ceiling: applies when is_climax=True (or |emotion_score|>=4) AND <2 uses in trailing 5 written chapters
+    cur_ch_no = int(chapter.get("chapter_no") or 0)
+    prior_written_all = [
+        rc for rc in sorted((recent_chapters or []), key=lambda x: int(x.get("chapter_no") or 0))
+        if str(rc.get("content") or "").strip()
+        and (cur_ch_no <= 0 or int(rc.get("chapter_no") or 0) < cur_ch_no)
+        and str(rc.get("status") or "draft") in ("draft", "ready", "published")
+    ]
+    trailing_5 = prior_written_all[-5:]
+    recent_climax_used = sum(
+        1 for rc in trailing_5
+        if bool(rc.get("is_climax")) or count_chinese_words(str(rc.get("content") or "")) > base_max_w
+    )
+    raw_emo = chapter.get("emotion_score")
+    wants_climax = bool(chapter.get("is_climax")) or (raw_emo is not None and abs(int(raw_emo)) >= 4)
+    climax_bonus_applied = bool(climax_bonus > 0 and wants_climax and recent_climax_used < 2)
+    max_w = (base_max_w + climax_bonus) if climax_bonus_applied else base_max_w
 
     issues: List[str] = []
     score = 100
@@ -649,7 +691,8 @@ def evaluate_chapter_quality(
             "level": "yellow",
             "score": 0,
             "word_count": 0,
-            "word_bounds": {"min": min_w, "max": max_w, "target": target_w},
+            "word_bounds": {"min": min_w, "max": max_w, "target": target_w, "climax_bonus": climax_bonus, "climax_bonus_applied": climax_bonus_applied},
+            "climax_bonus_applied": climax_bonus_applied,
             "ai_cliches_found": [],
             "cliche_hits": [],
             "onomatopoeia_hits": [],
@@ -672,7 +715,10 @@ def evaluate_chapter_quality(
         score -= 18 if diff > 250 else 12
     elif wc > max_w:
         diff = wc - max_w
-        issues.append(f"字数超限（{wc} 字，超出上限 {max_w} 字共 {diff} 字，请精简至 {max_w} 字内）")
+        if wants_climax and climax_bonus > 0 and not climax_bonus_applied:
+            issues.append(f"字数超限（{wc} 字，近5章已用满2次高潮弹性上限，恢复上限 {max_w} 字，超出 {diff} 字）")
+        else:
+            issues.append(f"字数超限（{wc} 字，超出上限 {max_w} 字共 {diff} 字，请精简至 {max_w} 字内）")
         score -= 16 if diff > 200 else 12
 
     paras = [p.strip() for p in content.split("\n") if p.strip()]
@@ -703,10 +749,13 @@ def evaluate_chapter_quality(
         issues.append(f"有 {len(long_paragraphs)} 段超过 170 字（{lp_hint}），手机端显密，请拆成短段")
         score -= 10
 
-    # 4. Monotone paragraph-opening check with exact run localization
+    # 4. #19 Monotone paragraph-opening check: skip dialogue/system-box/chat/punctuation leads, check CJK prose leads only
     monotone_starts: List[str] = []
     monotone_runs: List[Dict[str, Any]] = []
-    narr_entries = [(idx, p) for idx, p in enumerate(paras, 1) if p and p[0] not in ("“", '"', "「", "『", "（", "(")]
+    narr_entries = [
+        (idx, p) for idx, p in enumerate(paras, 1)
+        if p and p[0] not in SKIP_LEAD_CHARS and ("\u4e00" <= p[0] <= "\u9fff")
+    ]
     if len(narr_entries) >= 4:
         streak_char = ""
         streak_start = 0
@@ -775,14 +824,27 @@ def evaluate_chapter_quality(
         issues.append(f"检测到 {len(markdown_hits)} 处残留 Markdown 符号（{md_hint}），请清理后再提交")
         score -= min(24, len(markdown_hits) * 10)
 
-    # 7. Advisory record check on used_meme_terms (#7: NEVER blocks or deducts score — frees writer creativity!)
+    # 7. #20 Advisory record check on used_meme_terms with regex match_pattern & flexible study_note support
     declared_memes = [str(t).strip() for t in (chapter.get("used_meme_terms") or []) if str(t).strip()]
     unverified_memes: List[str] = []
     content_compact = re.sub(r"[\s，。！？、,.!?:：“”\"'（）()—…-]", "", content).lower()
+    meta_map = meme_metadata or {}
     for term in declared_memes:
         t_compact = re.sub(r"[\s，。！？、,.!?:：“”\"'（）()—…-]", "", term).lower()
-        if t_compact and t_compact not in content_compact:
-            unverified_memes.append(term)
+        if not t_compact or t_compact in content_compact:
+            continue
+        m_meta = meta_map.get(term) or {}
+        pat = str(m_meta.get("match_pattern") or "").strip()
+        if pat:
+            try:
+                if re.search(pat, content):
+                    continue
+            except re.error:
+                pass
+        sn = str(m_meta.get("study_note") or "")
+        if sn and any(hk in sn for hk in _FLEXIBLE_MEME_STUDY_HINTS):
+            continue
+        unverified_memes.append(term)
 
     # 8. Compliance guardrail
     sens = [w for w in FANQIE_SENSITIVE_PATTERNS if w in content]
@@ -815,11 +877,11 @@ def evaluate_chapter_quality(
                         f"近 {prev_hits + 1} 章章尾均出现「{pat['label']}」，建议下章改用反转台词、悬念物件或人物微表情断章以保持新鲜感"
                     )
 
-    # 11. #4 Implicit title pattern repetition check (trailing 10 chapters)
+    # 11. #4 + #21 Title pattern repetition check using strictly prior written chapters + current submitted title
     prev_titles = [
         str(rc.get("title") or "")
-        for rc in sorted((recent_chapters or []), key=lambda x: int(x.get("chapter_no") or 0))
-        if int(rc.get("chapter_no") or 0) < cur_ch_no and str(rc.get("title") or "").strip()
+        for rc in prior_written_all
+        if str(rc.get("title") or "").strip()
     ][-9:]
     cur_title = str(chapter.get("title") or "").strip()
     title_pattern_warnings = check_title_pattern_warnings(prev_titles, [cur_title] if cur_title else [])
@@ -833,7 +895,8 @@ def evaluate_chapter_quality(
         "level": level,
         "score": score,
         "word_count": wc,
-        "word_bounds": {"min": min_w, "max": max_w, "target": target_w},
+        "word_bounds": {"min": min_w, "max": max_w, "target": target_w, "climax_bonus": climax_bonus, "climax_bonus_applied": climax_bonus_applied},
+        "climax_bonus_applied": climax_bonus_applied,
         "ai_cliches_found": cliches[:10],
         "cliche_hits": cliche_hits[:10],
         "onomatopoeia_hits": onomatopoeia_hits[:10],

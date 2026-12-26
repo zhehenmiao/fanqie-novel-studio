@@ -895,6 +895,10 @@
               <label>单章质检上限（0=自动）</label>
               <input type="number" id="bmMaxWords" min="0" max="15000" step="50" value="0" oninput="updateBookWordBoundsHint()" />
             </div>
+            <div class="form-group">
+              <label>高潮章弹性（+字，0=禁用）</label>
+              <input type="number" id="bmClimaxBonus" min="0" max="1000" step="50" value="150" oninput="updateBookWordBoundsHint()" title="大高潮章（is_climax=true 或 |情绪|≥4，近5章限用2次）临时放宽的字数上限" />
+            </div>
             <div class="form-group" style="flex:1.3">
               <label>🏆 全书审签/完本目标总字数（自定义）</label>
               <input type="number" id="bmSigningTarget" min="10000" max="5000000" step="10000" value="150000" />
@@ -2681,7 +2685,11 @@
           ? sums.map(s => `
               <div class="mini-card">
                 <div class="mini-card-head">
-                  <span><span class="badge ${s.scope === 'volume' ? 'b-published' : 'b-ready'}">${s.scope === 'volume' ? '卷终遗产' : 'Arc单元'}</span> 第${s.start_chapter}~${s.end_chapter}章</span>
+                  <span><span class="badge ${s.scope === 'volume' ? 'b-published' : 'b-ready'}">${s.scope === 'volume' ? `第${s.volume_no || 1}卷终遗产` : 'Arc单元'}</span> #${s.id} 第${s.start_chapter}~${s.end_chapter}章</span>
+                  <span style="display:inline-flex;gap:4px">
+                    ${s.scope !== 'volume' ? `<button class="btn-sm" style="padding:1px 6px;font-size:10.5px" onclick="promoteSummaryToVolume(${s.id}, ${s.volume_no || 1}, ${s.start_chapter}, ${s.end_chapter})" title="将此摘要转为卷终遗产归档">📦 转卷归档</button>` : ''}
+                    <button class="btn-sm" style="padding:1px 6px;font-size:10.5px" onclick="editSummaryRange(${s.id}, '${esc(s.scope)}', ${s.volume_no || 1}, ${s.start_chapter}, ${s.end_chapter})" title="调整摘要起止章号或卷号">✏️ 改区间</button>
+                  </span>
                 </div>
                 <div style="font-size:11.5px;line-height:1.55">${esc(s.summary)}</div>
               </div>`).join('')
@@ -2701,6 +2709,40 @@
               </div>`).join('')
           : '<div style="font-size:11.5px;color:var(--muted)">暂无自动维护记录</div>';
       }
+    }
+    async function promoteSummaryToVolume(summaryId, defaultVolNo, startCh, endCh) {
+      if (!state.book) return;
+      const raw = prompt(`将摘要 #${summaryId}（第${startCh}~${endCh}章）转为哪一卷的「卷终遗产归档」？（输入卷号）`, String(defaultVolNo || 1));
+      if (raw === null) return;
+      const vno = parseInt(raw, 10);
+      if (!vno || vno < 1) { showToast('卷号必须为正整数'); return; }
+      try {
+        await api(`/api/agent/books/${state.book.id}/summaries/${summaryId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ scope: 'volume', volume_no: vno }),
+        });
+        showToast(`✅ 已转为第 ${vno} 卷终遗产归档`);
+        await selectBook(state.book.id);
+      } catch (e) { showToast(e.message); }
+    }
+    async function editSummaryRange(summaryId, curScope, curVol, curStart, curEnd) {
+      if (!state.book) return;
+      const raw = prompt(`调整摘要 #${summaryId} 区间，格式：起章-止章[,卷号]（当前：${curStart}-${curEnd},${curVol}）`, `${curStart}-${curEnd},${curVol}`);
+      if (raw === null) return;
+      const parts = raw.trim().split(/[,，]/);
+      const rng = (parts[0] || '').split(/[-~～]/);
+      const ns = parseInt(rng[0], 10);
+      const ne = parseInt(rng[1], 10);
+      const nv = parts[1] ? parseInt(parts[1], 10) : curVol;
+      if (!ns || !ne || ne < ns) { showToast('区间格式无效，请输入如 1-35 或 1-35,1'); return; }
+      try {
+        await api(`/api/agent/books/${state.book.id}/summaries/${summaryId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ scope: curScope, volume_no: nv || 1, start_chapter: ns, end_chapter: ne }),
+        });
+        showToast(`✅ 摘要 #${summaryId} 已更新为第 ${ns}~${ne} 章`);
+        await selectBook(state.book.id);
+      } catch (e) { showToast(e.message); }
     }
     async function revertMemoryLog(logId) {
       if (!confirm('确认撤销这条 DeepSeek 自动记忆变更，恢复到变更前快照？')) return;
@@ -2934,7 +2976,9 @@
       const effMin = cMin > 0 ? cMin : Math.max(500, target - (mode === 'short_story' ? 300 : 200));
       let effMax = cMax > 0 ? cMax : (target + (mode === 'short_story' ? 600 : 150));
       if (effMax < effMin) effMax = effMin + 200;
-      hint.textContent = `📏 当前生效质检区间：${effMin} ~ ${effMax} 字（目标 ${target} 字；单章字数可按需自由微调）`;
+      const cBonus = document.getElementById('bmClimaxBonus') ? Math.max(0, parseInt(document.getElementById('bmClimaxBonus').value || '0', 10) || 0) : 150;
+      const bonusTxt = cBonus > 0 ? `；高潮章弹性上限 ${effMax + cBonus} 字` : '；高潮章弹性已禁用';
+      hint.textContent = `📏 当前生效质检区间：${effMin} ~ ${effMax} 字（目标 ${target} 字${bonusTxt}）`;
     }
 
     function openBookModal() {
@@ -2969,6 +3013,7 @@
       document.getElementById('bmTargetWords').value = b.target_words_per_chapter || 2300;
       document.getElementById('bmMinWords').value = b.min_words_per_chapter || 0;
       document.getElementById('bmMaxWords').value = b.max_words_per_chapter || 0;
+      if (document.getElementById('bmClimaxBonus')) document.getElementById('bmClimaxBonus').value = (b.climax_max_words_bonus ?? 150);
       if (document.getElementById('bmSigningTarget')) document.getElementById('bmSigningTarget').value = String(b.signing_target_words || 150000);
       updateBookWordBoundsHint();
       document.getElementById('bmBlurb').value = b.blurb || '';
@@ -3011,6 +3056,7 @@
           target_words_per_chapter: parseInt(document.getElementById('bmTargetWords').value || '2300', 10),
           min_words_per_chapter: parseInt(document.getElementById('bmMinWords').value || '0', 10),
           max_words_per_chapter: parseInt(document.getElementById('bmMaxWords').value || '0', 10),
+          climax_max_words_bonus: document.getElementById('bmClimaxBonus') ? parseInt(document.getElementById('bmClimaxBonus').value || '0', 10) : 150,
           signing_target_words: parseInt((document.getElementById('bmSigningTarget') && document.getElementById('bmSigningTarget').value) || '150000', 10),
           blurb: document.getElementById('bmBlurb').value.trim(),
           story_bible: document.getElementById('bmBible').value.trim(),

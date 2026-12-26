@@ -2660,9 +2660,9 @@ def test_legacy_volume_title_backfill_and_word_bounds_single_source_of_truth(cli
 
     # 2. Verify lint-rules, writing-pack, and submit-chapter agree on min=2200!
     lr = client.get(f"/api/agent/lint-rules?book_id={bid}", headers=writer_h).json()
-    assert lr["word_bounds"] == {"min": 2200, "max": 2500, "target": 2300}
+    assert lr["word_bounds"] == {"min": 2200, "max": 2500, "target": 2300, "climax_bonus": 150}
     wp = client.get(f"/api/agent/writing-pack/{ch_by_no[1]['id']}", headers=writer_h).json()
-    assert wp["word_bounds"] == {"min": 2200, "max": 2500, "target": 2300}
+    assert wp["word_bounds"] == {"min": 2200, "max": 2500, "target": 2300, "climax_bonus": 150}
     short_2150 = ("阿" * 43 + "。\n\n") * 50  # 2200 chars including punctuation? Wait check length < 2200 and >= 2100
     short_text = ("林姓掌柜在帐房翻了二十遍旧账本，手指点着第三页缺角处。\n\n" * 80)
     # Trim cleanly to ~2150 non-whitespace chars
@@ -2888,7 +2888,7 @@ def test_skill_primary_addon_split_and_custom_word_counts(client: TestClient):
 
     # lint-rules reflects exact custom chapter bounds
     lr = client.get(f"/api/agent/lint-rules?book_id={b_item['id']}", headers=admin_h).json()
-    assert lr["word_bounds"] == {"min": 2800, "max": 3600, "target": 3200}
+    assert lr["word_bounds"] == {"min": 2800, "max": 3600, "target": 3200, "climax_bonus": 150}
 
     # Updating to short custom chapter target (1200 with auto min/max) & 2M total words works smoothly
     upd = client.patch(
@@ -2904,7 +2904,7 @@ def test_skill_primary_addon_split_and_custom_word_counts(client: TestClient):
     assert upd.status_code == 200
     assert upd.json()["item"]["signing_target_words"] == 2000000
     lr2 = client.get(f"/api/agent/lint-rules?book_id={b_item['id']}", headers=admin_h).json()
-    assert lr2["word_bounds"] == {"min": 1000, "max": 1350, "target": 1200}
+    assert lr2["word_bounds"] == {"min": 1000, "max": 1350, "target": 1200, "climax_bonus": 150}
 
     # 3. Female-lead protagonist exact-lock check:
     #    - Protagonist (role="主角" or explicit is_protagonist=True) stays locked at affinity=-1
@@ -2962,6 +2962,230 @@ def test_skill_primary_addon_split_and_custom_word_counts(client: TestClient):
     assert "💘亲密度:52/100" in mem_txt
     assert "🤝羁绊忠诚:35/100" in mem_txt
     assert "🤝羁绊忠诚:78/100" in mem_txt
+
+
+def test_v36_upgrades_17_to_22(client: TestClient, monkeypatch):
+    from app import meme_bridge
+    from app.db import detect_missing_compressions, upsert_chapter, upsert_volume
+    from app.writer import evaluate_chapter_quality
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_v36_key"})
+    writer_h = {"Authorization": "Bearer fnw_v36_key"}
+
+    def _clean_prose(word_target: int, extra_head=None) -> str:
+        leads = ["周", "林", "陈", "许", "风", "雨", "灯", "门", "桌", "窗", "书", "茶", "伞", "猫", "钟", "铃"]
+        paras = list(extra_head or [])
+        i = 0
+        while len("".join("".join(paras).split())) < word_target - 30:
+            lc = leads[i % len(leads)]
+            paras.append(f"{lc}边排练室木门半掩，第{i + 1}排谱架上夹着刚打印的词曲页，走廊暖风带着梧桐叶味吹过。")
+            i += 1
+        paras.append("「下周一决赛名单，你真打算把压轴曲换掉？」")
+        return "\n\n".join(paras)
+
+    # Create a non-combat campus book with climax_max_words_bonus=150
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "傲娇校园v36实测",
+            "genre": "校园二次元",
+            "skill_preset_id": "fanqie_female_gossip",
+            "extra_skill_ids": ["fanqie_absurd_comedy"],
+            "combat_mode": "non_combat",
+            "target_words_per_chapter": 2300,
+            "climax_max_words_bonus": 150,
+            "characters": [
+                {"name": "沈清梨", "role": "主角/女主", "is_protagonist": True},
+                {"name": "裴知行", "role": "男主/腹黑校草", "affinity": 40, "affinity_type": "romance"},
+                {"name": "程小宝", "role": "女主", "tier": "core"},
+                {"name": "许清婉", "role": "反派", "affinity": -1, "affinity_type": "rivalry"},
+            ],
+        },
+    ).json()["book"]
+    bid = bk["id"]
+    assert bk["climax_max_words_bonus"] == 150
+
+    # --- #17: Coverage-based compression_alerts (>=80% per 10-ch window) + PATCH summary ---
+    upsert_volume(bid, {"volume_no": 1, "title": "第一卷（第1~35章）", "start_chapter": 1, "end_chapter": 35, "status": "completed"})
+    upsert_volume(bid, {"volume_no": 2, "title": "第二卷（第36~70章）", "start_chapter": 36, "end_chapter": 70, "status": "active"})
+    for n in range(1, 56):
+        upsert_chapter(
+            bid,
+            {
+                "volume_no": 1 if n <= 35 else 2,
+                "volume_title": "第一卷" if n <= 35 else "第二卷",
+                "chapter_no": n,
+                "title": f"第{n}章日常小记",
+                "content": "校园排练室灯光微暖，众人认真核对曲目清单。",
+                "status": "ready",
+            },
+        )
+    s1 = client.post(
+        f"/api/agent/books/{bid}/summaries",
+        headers=writer_h,
+        json={"scope": "arc", "volume_no": 1, "start_chapter": 1, "end_chapter": 35, "summary": "第一卷校园破冰全纪要"},
+    ).json()["item"]
+    client.post(
+        f"/api/agent/books/{bid}/summaries",
+        headers=writer_h,
+        json={"scope": "arc", "volume_no": 2, "start_chapter": 36, "end_chapter": 45, "summary": "第36~45章社团备赛"},
+    )
+    client.post(
+        f"/api/agent/books/{bid}/summaries",
+        headers=writer_h,
+        json={"scope": "arc", "volume_no": 2, "start_chapter": 46, "end_chapter": 55, "summary": "第46~55章寒假回家"},
+    )
+    # Every 10-ch block (1~10..41~50) has 100% coverage across 1~35 + 36~45 + 46~55 -> ZERO false Arc alerts!
+    alerts_before = detect_missing_compressions(bid)
+    assert not any(a["scope"] == "arc" for a in alerts_before)
+    assert any(a["scope"] == "volume" and a["volume_no"] == 1 for a in alerts_before)
+
+    # Promote summary s1 (1~35) from arc -> volume via new PATCH /summaries/{id} -> ALL alerts cleared!
+    p_sum = client.patch(
+        f"/api/agent/books/{bid}/summaries/{s1['id']}",
+        headers=writer_h,
+        json={"scope": "volume", "volume_no": 1},
+    )
+    assert p_sum.status_code == 200
+    assert p_sum.json()["item"]["scope"] == "volume"
+    assert p_sum.json()["compression_alerts"] == []
+
+    # --- #21: Trailing title sliding window uses live submitted title (zero 4-chapter lag) + recent_titles in lint-rules ---
+    # Write 4 consecutive >8-char titles on Ch56..59, then submit Ch60 with a 5-char short title -> ZERO long-title warning!
+    long_titles = [
+        "跨年烟花下的离谱表白大事件",
+        "寒假返校前夕的神秘快递风波",
+        "建模大赛报名表的惊天乌龙事件",
+        "图书馆三楼角落的意外碰撞插曲",
+    ]
+    for offset, lt in enumerate(long_titles):
+        upsert_chapter(bid, {"volume_no": 2, "volume_title": "第二卷", "chapter_no": 56 + offset, "title": lt, "content": _clean_prose(2250), "status": "ready"})
+    ch60 = upsert_chapter(bid, {"volume_no": 2, "volume_title": "第二卷", "chapter_no": 60, "title": "旧的超级无敌长的占位细纲标题啊", "content": "", "status": "outline"})
+
+    lr_v36 = client.get(f"/api/agent/lint-rules?book_id={bid}", headers=writer_h).json()
+    assert len(lr_v36["recent_titles"]) == 9
+    assert lr_v36["recent_titles"][-1]["title"] == long_titles[-1]
+    assert "【" in lr_v36["skip_lead_chars"]
+    assert lr_v36["climax_max_words_bonus"] == 150
+
+    # --- #18 + #19 (symbol leads) + #21 + #22 (rivalry no None->0 noise) via live submit-chapter ---
+    sym_head = [
+        "【叮——系统提示：检测到宿主体温升高】",
+        "【任务要求：十分钟内递出一杯热可可】",
+        "【任务奖励：声乐技巧经验+10】",
+        "【物理系-周教授】：明早八点实验报告别忘交。",
+        "[社团群-程小宝]：晚上火锅谁带蘸料？",
+    ]
+    ch60_body = _clean_prose(2260, extra_head=sym_head)
+    idem_h = {**writer_h, "Idempotency-Key": "v36_idem_ch60_fixed_hash"}
+    sub_payload = {
+        "title": "河畔烟花夜",  # 5 chars -> immediately breaks the 4-chapter long-title streak!
+        "content": ch60_body,
+        "status": "ready",
+        "emotion_score": 2,
+        "character_updates": [
+            {"name": "裴知行", "affinity_delta": 5, "stats_patch": {"favor_tokens": 1}},
+            {"name": "许清婉", "location": "校门外咖啡馆", "affinity_type": "rivalry", "affinity": 0},
+        ],
+    }
+    sub1 = client.post(f"/api/agent/submit-chapter/{ch60['id']}", headers=idem_h, json=sub_payload)
+    assert sub1.status_code == 200
+    d1 = sub1.json()
+    assert d1["quality_report"]["level"] == "green"
+    assert d1["quality_report"]["monotone_runs"] == []
+    assert d1["title_pattern_warnings"] == []
+    assert not any(sd.get("character") == "许清婉" for sd in d1["stats_diff"])
+
+    # Exact replay with same Idempotency-Key -> idempotent_replay=True,裴知行 affinity incremented ONCE (40 -> 45, NOT 50!)
+    sub2 = client.post(f"/api/agent/submit-chapter/{ch60['id']}", headers=idem_h, json=sub_payload)
+    assert sub2.status_code == 200
+    assert sub2.json().get("idempotent_replay") is True
+    chars_now = {c["name"]: c for c in client.get(f"/api/books/{bid}", headers=admin_h).json()["characters"]}
+    assert chars_now["裴知行"]["affinity"] == 45
+    assert chars_now["许清婉"]["affinity"] == -1
+
+    # --- #22: PATCH /api/characters/{id} fixes role/location/notes/abilities under writer_h ---
+    cxb_id = chars_now["程小宝"]["id"]
+    fix_cxb = client.patch(
+        f"/api/characters/{cxb_id}",
+        headers=writer_h,
+        json={"role": "核心男配（男主呆萌室友）", "location": "男生宿舍302", "abilities": "烤串达人", "notes": "头号气氛担当"},
+    )
+    assert fix_cxb.status_code == 200
+    assert fix_cxb.json()["item"]["role"] == "核心男配（男主呆萌室友）"
+    assert fix_cxb.json()["item"]["items_or_abilities"] == "烤串达人"
+
+    # --- #19: Climax chapter elastic word ceiling (+150 -> 2600) capped at <2 uses per trailing 5 chapters ---
+    climax_prose = _clean_prose(2550)
+    ch61 = upsert_chapter(bid, {"volume_no": 2, "volume_title": "第二卷", "chapter_no": 61, "title": "帐篷官宣", "content": "", "status": "outline"})
+    r61 = client.post(
+        f"/api/agent/submit-chapter/{ch61['id']}",
+        headers=writer_h,
+        json={"title": "帐篷官宣", "content": climax_prose, "status": "ready", "is_climax": True, "emotion_score": 4},
+    ).json()
+    assert r61["quality_report"]["level"] == "green"
+    assert r61["quality_report"]["climax_bonus_applied"] is True
+    assert r61["quality_report"]["word_bounds"]["max"] == 2600
+
+    ch62 = upsert_chapter(bid, {"volume_no": 2, "volume_title": "第二卷", "chapter_no": 62, "title": "山顶日出", "content": "", "status": "outline"})
+    r62 = client.post(
+        f"/api/agent/submit-chapter/{ch62['id']}",
+        headers=writer_h,
+        json={"title": "山顶日出", "content": climax_prose, "status": "ready", "is_climax": True, "emotion_score": 4},
+    ).json()
+    assert r62["quality_report"]["level"] == "green"
+
+    # 3rd climax within trailing 5 chapters -> elastic bonus automatically disabled -> exceeds 2450 -> yellow!
+    ch63 = upsert_chapter(bid, {"volume_no": 2, "volume_title": "第二卷", "chapter_no": 63, "title": "表白墙爆了", "content": "", "status": "outline"})
+    r63 = client.post(
+        f"/api/agent/submit-chapter/{ch63['id']}",
+        headers=writer_h,
+        json={"title": "表白墙爆了", "content": climax_prose, "status": "ready", "is_climax": True, "emotion_score": 4},
+    ).json()
+    assert r63["quality_report"]["climax_bonus_applied"] is False
+    assert r63["quality_report"]["level"] == "yellow"
+    assert r63["downgraded_to_draft"] is True
+
+    # --- #20: Book-aware Tier 1/2/3 pinned memes sorting + regex/flexible declared meme check ---
+    class _FakeResp:
+        status_code = 200
+        def json(self):
+            return {
+                "items": [
+                    {"id": 1, "term": "低俗黑话梗", "genre_tags": ["全题材通用"], "tone_flag": "caution", "heat_score": 99, "is_pinned": True},
+                    {"id": 2, "term": "炼丹炸炉", "genre_tags": ["修仙玄幻"], "tone_flag": "clean", "heat_score": 98, "is_pinned": True},
+                    {"id": 3, "term": "职场甩锅", "genre_tags": ["历史架空"], "tone_flag": "clean", "heat_score": 95, "is_pinned": True},
+                    {"id": 4, "term": "灭建国", "genre_tags": ["校园二次元"], "tone_flag": "clean", "heat_score": 90, "is_pinned": True, "match_pattern": r"[\u4e00-\u9fa5]建国", "study_note": "只取姓氏+建国造名句式，严禁死板照搬"},
+                ]
+            }
+
+    class _FakeClient:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get(self, *a, **kw): return _FakeResp()
+
+    monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "http://fake-meme", "api_key": "k", "curated_only": False})
+    monkeypatch.setattr(meme_bridge.httpx, "Client", _FakeClient)
+
+    pm_res = client.get(f"/api/agent/memes?pinned_only=true&book_id={bid}", headers=writer_h).json()
+    tiers = [(x["term"], x["relevance_tier"]) for x in pm_res["items"]]
+    assert tiers[0] == ("灭建国", 1)
+    assert tiers[1] == ("职场甩锅", 2)
+    assert {t for t, tier in tiers[2:] if tier == 3} == {"低俗黑话梗", "炼丹炸炉"}
+
+    # Flexible/regex declared meme verification: prose says "周建国" -> declaring "灭建国" passes with ZERO unverified_memes!
+    prose_with_zhou = _clean_prose(2250) + "\n\n「周建国，你把谱子拿反了！」"
+    qr_meme = evaluate_chapter_quality(
+        chapter={"chapter_no": 64, "title": "谱子拿反了", "content": prose_with_zhou, "used_meme_terms": ["灭建国"]},
+        book=bk,
+        meme_metadata={"灭建国": {"match_pattern": r"[\u4e00-\u9fa5]建国", "study_note": "只取姓氏+建国造名句式"}},
+    )
+    assert qr_meme["unverified_memes"] == []
+
 
 
 

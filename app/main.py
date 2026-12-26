@@ -1,11 +1,13 @@
 """FastAPI application for Fanqie AI Webnovel Writing Studio (fanqie-novel-studio)."""
 
+import copy
 import hashlib
 import hmac
 import io
 import json
 import re
 import threading
+import time
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
@@ -93,6 +95,7 @@ from app.db import (
     update_character,
     update_faction,
     update_foreshadow,
+    update_memory_summary,
     update_timeline_event,
     update_volume,
     update_volume_by_no,
@@ -121,6 +124,7 @@ from app.meme_bridge import (
     update_meme_study_note_via_bridge,
 )
 from app.writer import (
+    SKIP_LEAD_CHARS,
     STYLE_RADAR_CONTRAST_PATTERNS,
     STYLE_RADAR_CORP_JARGON_WORDS,
     STYLE_RADAR_GROUP_WORDS,
@@ -492,6 +496,7 @@ class BookWizardReq(BaseModel):
     target_words_per_chapter: int = Field(default=2300, ge=500, le=10000)
     min_words_per_chapter: int = Field(default=0, ge=0, le=10000)
     max_words_per_chapter: int = Field(default=0, ge=0, le=15000)
+    climax_max_words_bonus: int = Field(default=150, ge=0, le=1000)
     signing_target_words: int = Field(default=150000, ge=10000, le=5000000)
     cover_style: str = "urban_neon"
 
@@ -510,6 +515,7 @@ class BookCreateReq(BaseModel):
     target_words_per_chapter: int = Field(default=2300, ge=500, le=10000)
     min_words_per_chapter: int = Field(default=0, ge=0, le=10000)
     max_words_per_chapter: int = Field(default=0, ge=0, le=15000)
+    climax_max_words_bonus: int = Field(default=150, ge=0, le=1000)
     signing_target_words: int = Field(default=150000, ge=10000, le=5000000)
     blurb: str = ""
     tags: List[str] = Field(default_factory=list)
@@ -538,6 +544,7 @@ class BookUpdateReq(BaseModel):
     target_words_per_chapter: Optional[int] = Field(default=None, ge=500, le=10000)
     min_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=10000)
     max_words_per_chapter: Optional[int] = Field(default=None, ge=0, le=15000)
+    climax_max_words_bonus: Optional[int] = Field(default=None, ge=0, le=1000)
     signing_target_words: Optional[int] = Field(default=None, ge=10000, le=5000000)
     blurb: Optional[str] = None
     tags: Optional[List[str]] = None
@@ -588,6 +595,7 @@ class CharacterPatchReq(BaseModel):
     location: Optional[str] = None
     relationships: Optional[str] = None
     items_or_abilities: Optional[str] = None
+    abilities: Optional[str] = None
     status: Optional[str] = None
     notes: Optional[str] = None
     tier: Optional[str] = None
@@ -810,6 +818,7 @@ class AgentBookInitReq(BaseModel):
     target_words_per_chapter: int = Field(default=2300, ge=500, le=10000)
     min_words_per_chapter: int = Field(default=0, ge=0, le=10000)
     max_words_per_chapter: int = Field(default=0, ge=0, le=15000)
+    climax_max_words_bonus: int = Field(default=150, ge=0, le=1000)
     signing_target_words: int = Field(default=150000, ge=10000, le=5000000)
     blurb: str = ""
     tags: List[str] = Field(default_factory=list)
@@ -856,6 +865,7 @@ class AgentSubmitChapterReq(BaseModel):
     status: str = "draft"  # draft | ready
     emotion_score: Optional[int] = Field(default=None, ge=-5, le=5)
     emotion_note: str = ""
+    is_climax: bool = False  # #19 High-climax chapter elastic word ceiling opt-in
     dry_run: bool = False
     apply_state_on_draft: bool = False
     auto_sync_state: bool = False  # If True and Agent omitted summary/updates, use built-in LLM to extract
@@ -872,6 +882,7 @@ class AgentPolishChapterReq(BaseModel):
     summary: Optional[str] = None
     emotion_score: Optional[int] = Field(default=None, ge=-5, le=5)
     emotion_note: Optional[str] = None
+    is_climax: Optional[bool] = None
     meme_density: Optional[str] = None
     status: Optional[str] = None
     dry_run: bool = False
@@ -1185,6 +1196,7 @@ def init_book_wizard(req: BookWizardReq, bg: BackgroundTasks):
                 "target_words_per_chapter": req.target_words_per_chapter,
                 "min_words_per_chapter": req.min_words_per_chapter,
                 "max_words_per_chapter": req.max_words_per_chapter,
+                "climax_max_words_bonus": req.climax_max_words_bonus,
                 "signing_target_words": req.signing_target_words,
                 "blurb": bp.get("blurb") or "",
                 "tags": bp.get("tags") or [],
@@ -1478,14 +1490,35 @@ def _evaluate_chapter_with_context(
     raw_content: Optional[str] = None,
 ) -> Dict[str, Any]:
     bid = int(ch["book_id"])
-    recent_chs = [c for c in list_chapters(bid) if int(c["chapter_no"]) < int(ch["chapter_no"]) and c.get("content")]
+    recent_chs = [
+        c for c in list_chapters(bid)
+        if int(c["chapter_no"]) < int(ch["chapter_no"])
+        and str(c.get("content") or "").strip()
+        and str(c.get("status") or "draft") in ("draft", "ready", "published")
+    ]
     known_names = [c["name"] for c in list_characters(bid)]
+    # #20 Lazily resolve pinned meme metadata ONLY if a declared used_meme_terms item wasn't literally in prose
+    meme_meta: Optional[Dict[str, Dict[str, Any]]] = None
+    declared = [str(t).strip() for t in (ch.get("used_meme_terms") or []) if str(t).strip()]
+    if declared:
+        content_compact = re.sub(r"[\s，。！？、,.!?:：“”\"'（）()—…-]", "", str(ch.get("content") or "")).lower()
+        missing_literal = [
+            t for t in declared
+            if re.sub(r"[\s，。！？、,.!?:：“”\"'（）()—…-]", "", t).lower() not in content_compact
+        ]
+        if missing_literal:
+            try:
+                pm = fetch_pinned_memes_for_agent(pinned_only=True, limit=200, book_id=bid)
+                meme_meta = {str(it.get("term") or "").strip(): it for it in (pm.get("items") or []) if it.get("term")}
+            except Exception:
+                meme_meta = None
     return evaluate_chapter_quality(
         ch,
         book,
         recent_chapters=recent_chs,
         known_character_names=known_names,
         raw_content=raw_content,
+        meme_metadata=meme_meta,
     )
 
 
@@ -1857,26 +1890,44 @@ def _assemble_agent_writing_pack(
 
 @app.get("/api/agent/lint-rules", dependencies=[Depends(verify_read_auth)])
 def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
-    """#6 Return authoritative backend lint rules + book-specific recent 3-chapter tic counts for 100% local/remote sync."""
+    """#6 + #19 + #21 Return authoritative backend lint rules, climax budget & recent written titles for 100% local/remote sync."""
     recent_tic_counts: Dict[str, int] = {}
     known_character_names: List[str] = []
+    recent_titles: List[Dict[str, Any]] = []
+    recent_climax_used_count = 0
     word_bounds: Dict[str, int] = compute_book_word_bounds(None)
     if book_id:
         book = get_book(book_id)
         if book:
             word_bounds = compute_book_word_bounds(book)
             known_character_names = [c["name"] for c in list_characters(book_id)]
-            recent_written = [c for c in list_chapters(book_id) if str(c.get("content") or "").strip()][-3:]
+            written_chs = [
+                c for c in list_chapters(book_id)
+                if str(c.get("content") or "").strip()
+                and str(c.get("status") or "draft") in ("draft", "ready", "published")
+            ]
+            recent_written = written_chs[-3:]
             for tic in CROSS_CHAPTER_TICS:
                 hits_in_chs = sum(1 for rc in recent_written if tic in str(rc.get("content") or ""))
                 if hits_in_chs > 0:
                     recent_tic_counts[tic] = hits_in_chs
+            recent_titles = [
+                {"chapter_no": int(c["chapter_no"]), "title": str(c.get("title") or "").strip()}
+                for c in written_chs[-9:]
+                if str(c.get("title") or "").strip()
+            ]
+            base_max_w = int(word_bounds.get("max") or 2450)
+            recent_climax_used_count = sum(
+                1 for rc in written_chs[-5:]
+                if bool(rc.get("is_climax")) or int(rc.get("word_count") or 0) > base_max_w
+            )
     return {
         "ok": True,
         "book_id": book_id,
         "ai_cliches": AI_WEBNOVEL_CLICHES,
         "cross_chapter_tics": CROSS_CHAPTER_TICS,
         "banned_names": BANNED_OVERUSED_NAMES,
+        "skip_lead_chars": list(SKIP_LEAD_CHARS),
         "onomatopoeia_patterns": {
             "standalone_line": COMIC_ONOMATOPOEIA_LINE_PATTERN,
             "elongated_dash": ELONGATED_DASH_PATTERN,
@@ -1889,6 +1940,9 @@ def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
         "style_radar_meme_cliche_words": list(STYLE_RADAR_MEME_CLICHE_WORDS),
         "style_radar_corp_jargon_words": list(STYLE_RADAR_CORP_JARGON_WORDS),
         "recent_chapter_tic_counts": recent_tic_counts,
+        "recent_titles": recent_titles,
+        "climax_max_words_bonus": int(word_bounds.get("climax_bonus") or 0),
+        "recent_climax_used_count": recent_climax_used_count,
         "known_character_names": known_character_names,
         "word_bounds": word_bounds,
     }
@@ -1936,6 +1990,7 @@ def agent_create_book(req: AgentBookInitReq):
             "target_words_per_chapter": req.target_words_per_chapter,
             "min_words_per_chapter": req.min_words_per_chapter,
             "max_words_per_chapter": req.max_words_per_chapter,
+            "climax_max_words_bonus": req.climax_max_words_bonus,
             "signing_target_words": req.signing_target_words,
             "blurb": req.blurb,
             "tags": req.tags,
@@ -2090,8 +2145,49 @@ def agent_writing_pack_by_id(
     return _assemble_agent_writing_pack(ch, meme_query=meme_query, include_prompts=include_prompts)
 
 
+_SUBMIT_IDEMPOTENCY_TTL_SEC = 600
+_SUBMIT_IDEMPOTENCY_MAX_ENTRIES = 512
+_submit_idem_lock = threading.Lock()
+_submit_idem_cache: Dict[tuple, tuple] = {}  # (book_id, chapter_id, key) -> (expires_at, response_dict)
+
+
+def _get_idempotent_submit_replay(book_id: int, chapter_id: int, idem_key: str) -> Optional[Dict[str, Any]]:
+    k = str(idem_key or "").strip()
+    if not k:
+        return None
+    now_ts = time.time()
+    cache_key = (int(book_id), int(chapter_id), k)
+    with _submit_idem_lock:
+        expired = [ck for ck, (exp, _) in _submit_idem_cache.items() if exp <= now_ts]
+        for ck in expired:
+            del _submit_idem_cache[ck]
+        entry = _submit_idem_cache.get(cache_key)
+        if not entry:
+            return None
+        return {**copy.deepcopy(entry[1]), "idempotent_replay": True}
+
+
+def _store_idempotent_submit_response(book_id: int, chapter_id: int, idem_key: str, resp: Dict[str, Any]) -> None:
+    k = str(idem_key or "").strip()
+    if not k:
+        return
+    now_ts = time.time()
+    cache_key = (int(book_id), int(chapter_id), k)
+    with _submit_idem_lock:
+        if len(_submit_idem_cache) >= _SUBMIT_IDEMPOTENCY_MAX_ENTRIES:
+            oldest = sorted(_submit_idem_cache.items(), key=lambda kv: kv[1][0])[:64]
+            for ck, _ in oldest:
+                _submit_idem_cache.pop(ck, None)
+        _submit_idem_cache[cache_key] = (now_ts + _SUBMIT_IDEMPOTENCY_TTL_SEC, copy.deepcopy(resp))
+
+
 @app.post("/api/agent/submit-chapter/{chapter_id}", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
-def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: BackgroundTasks):
+def agent_submit_chapter(
+    chapter_id: int,
+    req: AgentSubmitChapterReq,
+    bg: BackgroundTasks,
+    idempotency_key: str = Header(default="", alias="Idempotency-Key"),
+):
     """Server Writing Agent submits finished prose + optional state diff -> runs hard quality gate, updates memory DB & triggers unified DeepSeek daemon."""
     ch = get_chapter(chapter_id)
     if not ch:
@@ -2099,6 +2195,13 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
     book = get_book(ch["book_id"])
     if not book:
         raise HTTPException(status_code=404, detail="未找到所属书籍")
+
+    # #18 Idempotency replay protection (10-minute TTL; prevents duplicate affinity/stats accumulation on network retry)
+    idem_k = str(idempotency_key or "").strip()[:128]
+    if idem_k and not req.dry_run:
+        replayed = _get_idempotent_submit_replay(int(book["id"]), int(chapter_id), idem_k)
+        if replayed is not None:
+            return replayed
 
     # #11 Published chapter anti-overwrite lock (409 Conflict unless dry_run or allow_reopen_published=True)
     if ch.get("status") == "published" and not req.dry_run and not req.allow_reopen_published:
@@ -2123,6 +2226,8 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         "title": (req.title or ch["title"]).strip()[:60],
         "content": cleaned_content,
         "used_meme_terms": cleaned_memes,
+        "is_climax": bool(req.is_climax),
+        "emotion_score": req.emotion_score if req.emotion_score is not None else ch.get("emotion_score"),
     }
     qr = _evaluate_chapter_with_context(preview_ch, book, raw_content=req.content)
 
@@ -2159,6 +2264,7 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         "summary": req.summary.strip() if req.summary.strip() else None,
         "emotion_score": em_score,
         "emotion_note": req.emotion_note.strip() if req.emotion_note.strip() else None,
+        "is_climax": bool(req.is_climax),
         "status": effective_status,
     }
     if req.meme_density is not None:
@@ -2274,7 +2380,7 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         f"（{updated['word_count']} 字｜质检 {qr['score']} 分 [{qr['level']}]｜状态 {updated['status']}{downgrade_note}）"
     )
     add_task_log("agent_submit_chapter", "success", summary)
-    return {
+    resp_payload = {
         "ok": True,
         "summary": summary,
         "chapter": updated,
@@ -2286,6 +2392,9 @@ def agent_submit_chapter(chapter_id: int, req: AgentSubmitChapterReq, bg: Backgr
         "stats_diff": applied.get("stats_diff") or [],
         "memory_job_id": memory_job_id,
     }
+    if idem_k:
+        _store_idempotent_submit_response(int(book["id"]), int(chapter_id), idem_k, resp_payload)
+    return resp_payload
 
 
 @app.patch("/api/agent/chapters/{chapter_id}/polish", dependencies=[Depends(require_writer_perm("writer.chapters_write"))])
@@ -2660,6 +2769,14 @@ def report_chapter_publish_failed(chapter_id: int, req: PublishFailedReq):
 # ---------- V3 Pyramid Memory, Change Logs, Style Anchor & Retention Advisor ----------
 
 
+class MemorySummaryPatchReq(BaseModel):
+    scope: Optional[str] = None  # "arc" | "volume"
+    volume_no: Optional[int] = Field(default=None, ge=1)
+    start_chapter: Optional[int] = Field(default=None, ge=1)
+    end_chapter: Optional[int] = Field(default=None, ge=1)
+    summary: Optional[str] = Field(default=None, max_length=1500)
+
+
 @app.post("/api/agent/books/{book_id}/summaries", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
 def upsert_book_memory_summary(book_id: int, req: MemorySummaryReq):
     if not get_book(book_id):
@@ -2668,6 +2785,20 @@ def upsert_book_memory_summary(book_id: int, req: MemorySummaryReq):
         raise HTTPException(status_code=400, detail="end_chapter 不能小于 start_chapter")
     item = upsert_memory_summary(book_id, req.model_dump())
     add_task_log("memory_summary", "success", f"book_id={book_id} 写入 {item['scope']} 摘要（第{item['volume_no']}卷 第{item['start_chapter']}~{item['end_chapter']}章）")
+    return {"ok": True, "item": item, "compression_alerts": detect_missing_compressions(book_id)}
+
+
+@app.patch("/api/agent/books/{book_id}/summaries/{summary_id}", dependencies=[Depends(require_writer_perm("writer.memory_write"))])
+def patch_book_memory_summary(book_id: int, summary_id: int, req: MemorySummaryPatchReq):
+    """#17 Update an existing summary's scope (arc <-> volume), volume_no, chapter range, or text."""
+    if not get_book(book_id):
+        raise HTTPException(status_code=404, detail="未找到该书")
+    if req.start_chapter is not None and req.end_chapter is not None and req.end_chapter < req.start_chapter:
+        raise HTTPException(status_code=400, detail="end_chapter 不能小于 start_chapter")
+    item = update_memory_summary(book_id, summary_id, req.model_dump(exclude_unset=True))
+    if not item:
+        raise HTTPException(status_code=404, detail="未找到该记忆摘要")
+    add_task_log("memory_summary_patch", "success", f"book_id={book_id} 修正摘要 #{summary_id} → {item['scope']}（第{item['volume_no']}卷 第{item['start_chapter']}~{item['end_chapter']}章）")
     return {"ok": True, "item": item, "compression_alerts": detect_missing_compressions(book_id)}
 
 

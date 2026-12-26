@@ -17,6 +17,7 @@ import httpx
 from app.config import GENRE_TO_MEME_GENRE, normalize_scene_tags, settings
 from app.db import (
     get_all_app_settings,
+    get_book,
     get_book_meme_last_used_chapters,
     get_book_recent_used_memes,
     get_matrix_recent_used_memes,
@@ -530,14 +531,63 @@ def fetch_memes_for_chapter(
     }
 
 
+_GENRE_ALIAS_MAP: Dict[str, Set[str]] = {
+    "都市脑洞": {"都市职场", "都市", "urban", "comedy", "modern"},
+    "玄幻修仙": {"修仙玄幻", "玄幻", "修仙", "xianxia", "combat"},
+    "末世爽剧": {"末世爽剧", "末世", "apocalypse", "combat"},
+    "规则怪谈": {"规则悬疑", "怪谈", "rules_horror", "mystery"},
+    "现言甜宠": {"都市职场", "校园二次元", "甜宠", "romance", "campus", "urban", "comedy"},
+    "校园二次元": {"校园二次元", "校园", "二次元", "campus", "acg", "comedy", "urban"},
+    "古风宫斗": {"古风宫斗", "古风", "historical", "romance"},
+    "历史脑洞": {"历史架空", "历史", "historical"},
+    "年代重生": {"年代市井", "年代", "urban"},
+}
+_UNIVERSAL_GENRE_TOKENS = {"全题材通用", "通用", "universal", "all"}
+_COMBAT_ONLY_GENRE_TOKENS = {"修仙玄幻", "末世爽剧", "xianxia", "combat", "apocalypse"}
+
+
+def _classify_pinned_meme_tier(
+    m: Dict[str, Any],
+    book: Optional[Dict[str, Any]],
+) -> Tuple[int, str]:
+    """#20 Classify a pinned meme into Tier 1 (推荐) / Tier 2 (备选) / Tier 3 (跨界/慎用沉底) for a target book."""
+    tone = str(m.get("tone_flag") or "clean").strip().lower()
+    if tone == "caution":
+        return 3, "跨界/慎用沉底"
+    if not book:
+        return 1, "高贴合推荐"
+
+    b_genre = str(book.get("genre") or "").strip()
+    b_combat = str(book.get("combat_mode") or "combat").strip().lower()
+    b_meme_genre = GENRE_TO_MEME_GENRE.get(b_genre, "都市职场")
+    target_tokens = {b_genre.lower(), b_meme_genre.lower()} | {x.lower() for x in _GENRE_ALIAS_MAP.get(b_genre, set())}
+    raw_genres = [str(g).strip() for g in (m.get("genre_tags") or []) if str(g).strip()]
+    g_lower = {g.lower() for g in raw_genres}
+
+    is_universal = (not g_lower) or bool(g_lower & _UNIVERSAL_GENRE_TOKENS)
+    is_direct_match = bool(g_lower & target_tokens)
+
+    # Tier 3: non_combat book + purely combat/xianxia/apocalypse meme (not universal and not direct match)
+    if b_combat == "non_combat" and (not is_universal) and (not is_direct_match) and bool(g_lower & _COMBAT_ONLY_GENRE_TOKENS):
+        return 3, "跨界/慎用沉底"
+
+    # Tier 1: clean + direct genre match or universal
+    if is_direct_match or is_universal:
+        return 1, "高贴合推荐"
+
+    # Tier 2: clean other-genre fallback
+    return 2, "通用备选"
+
+
 def fetch_pinned_memes_for_agent(
     pinned_only: bool = True,
     limit: int = 50,
     book_id: Optional[int] = None,
     db_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Lightweight read-only endpoint helper for Writing Agents to study author-pinned memes & study_notes."""
+    """#7 + #20 Lightweight read-only endpoint helper for Writing Agents with book-aware Tier 1/2/3 relevance sorting."""
     cfg = get_runtime_meme_kb_config(db_path=db_path)
+    book = get_book(book_id, db_path=db_path) if book_id else None
     last_used_map = get_book_meme_last_used_chapters(book_id, db_path=db_path) if book_id else {}
     lim = max(1, min(200, int(limit or 50)))
     raw_items: List[Dict[str, Any]] = []
@@ -561,7 +611,7 @@ def fetch_pinned_memes_for_agent(
 
     if source == "fallback":
         raw_items = [
-            {**m, "id": idx, "is_pinned": True, "study_note": ""}
+            {**m, "id": idx, "is_pinned": True, "study_note": "", "tone_flag": "clean", "match_pattern": ""}
             for idx, m in enumerate(FALLBACK_MEMES[:lim], 1)
         ]
 
@@ -572,9 +622,12 @@ def fetch_pinned_memes_for_agent(
             continue
         ex_txt = str(m.get("example_dialogue") or m.get("example") or "").strip()
         study_note = str(m.get("study_note") or "").strip()
+        tone_flag = "caution" if str(m.get("tone_flag") or "clean").strip().lower() == "caution" else "clean"
+        match_pattern = str(m.get("match_pattern") or "").strip()
         scenes = list(m.get("scene_tags") or [])
         genres = list(m.get("genre_tags") or [])
         usage_tip = " / ".join(x for x in (",".join(scenes[:3]), ",".join(genres[:3])) if x)
+        tier, tier_label = _classify_pinned_meme_tier({**m, "tone_flag": tone_flag}, book)
         out_items.append(
             {
                 "id": int(m.get("id") or 0),
@@ -583,6 +636,11 @@ def fetch_pinned_memes_for_agent(
                 "example": ex_txt,
                 "example_dialogue": ex_txt,
                 "study_note": study_note,
+                "tone_flag": tone_flag,
+                "match_pattern": match_pattern,
+                "relevance_tier": tier,
+                "relevance_label": tier_label,
+                "heat_score": int(m.get("heat_score") or 75),
                 "usage_tip": usage_tip,
                 "scene_tags": scenes,
                 "genre_tags": genres,
@@ -590,10 +648,13 @@ def fetch_pinned_memes_for_agent(
                 "last_used_chapter": last_used_map.get(term),
             }
         )
+    if book:
+        out_items.sort(key=lambda x: (int(x.get("relevance_tier") or 2), -int(x.get("heat_score") or 0), int(x.get("id") or 0)))
     return {
         "ok": True,
         "source": source,
         "pinned_only": bool(pinned_only),
+        "book_id": book_id,
         "total": len(out_items),
         "items": out_items,
     }

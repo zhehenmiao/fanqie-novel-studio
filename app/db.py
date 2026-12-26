@@ -313,6 +313,8 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE chapters ADD COLUMN planned_meme_terms TEXT NOT NULL DEFAULT '[]'")
         if "meme_density" not in ch_cols:
             conn.execute("ALTER TABLE chapters ADD COLUMN meme_density TEXT NOT NULL DEFAULT ''")
+        if "is_climax" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN is_climax INTEGER NOT NULL DEFAULT 0")
 
         bk_cols = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
         if "priority" not in bk_cols:
@@ -327,6 +329,8 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE books ADD COLUMN min_words_per_chapter INTEGER NOT NULL DEFAULT 0")
         if "max_words_per_chapter" not in bk_cols:
             conn.execute("ALTER TABLE books ADD COLUMN max_words_per_chapter INTEGER NOT NULL DEFAULT 0")
+        if "climax_max_words_bonus" not in bk_cols:
+            conn.execute("ALTER TABLE books ADD COLUMN climax_max_words_bonus INTEGER NOT NULL DEFAULT 150")
         if "extra_skill_ids" not in bk_cols:
             conn.execute("ALTER TABLE books ADD COLUMN extra_skill_ids TEXT NOT NULL DEFAULT '[]'")
         if "style_anchor" not in bk_cols:
@@ -629,6 +633,8 @@ def _book_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["min_buffer_chapters"] = int(d.get("min_buffer_chapters") or 6)
     d["min_words_per_chapter"] = int(d.get("min_words_per_chapter") or 0)
     d["max_words_per_chapter"] = int(d.get("max_words_per_chapter") or 0)
+    raw_cb = d.get("climax_max_words_bonus")
+    d["climax_max_words_bonus"] = max(0, int(raw_cb)) if raw_cb is not None else 150
     d["signing_target_words"] = int(d.get("signing_target_words") or 150000)
     d["style_anchor"] = str(d.get("style_anchor") or "")
     cm = str(d.get("combat_mode") or "").strip().lower()
@@ -656,11 +662,11 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
             """
             INSERT INTO books (
                 title, alt_titles, mode, genre, skill_preset_id, extra_skill_ids, meme_intensity,
-                meme_cooldown_chapters, target_words_per_chapter, min_words_per_chapter, max_words_per_chapter,
+                meme_cooldown_chapters, target_words_per_chapter, min_words_per_chapter, max_words_per_chapter, climax_max_words_bonus,
                 signing_target_words, combat_mode, min_emotion, blurb, tags, premise, story_bible, style_anchor, golden_three_eval, cover_url, cover_style,
                 status, priority, daily_target_chapters, min_buffer_chapters, paused,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(data.get("title") or "未命名新作").strip()[:60],
@@ -674,6 +680,7 @@ def create_book(data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str
                 max(500, min(10000, int(data.get("target_words_per_chapter", 2300)))),
                 max(0, min(10000, int(data.get("min_words_per_chapter", 0)))),
                 max(0, min(15000, int(data.get("max_words_per_chapter", 0)))),
+                max(0, min(1000, int(data.get("climax_max_words_bonus", 150) if data.get("climax_max_words_bonus") is not None else 150))),
                 max(10000, min(5000000, int(data.get("signing_target_words", 150000)))),
                 cm_val,
                 me_val,
@@ -777,7 +784,7 @@ def update_book(book_id: int, patch: Dict[str, Any], db_path: Optional[str] = No
 
     allowed = {
         "title", "alt_titles", "mode", "genre", "skill_preset_id", "extra_skill_ids", "meme_intensity",
-        "meme_cooldown_chapters", "target_words_per_chapter", "min_words_per_chapter", "max_words_per_chapter",
+        "meme_cooldown_chapters", "target_words_per_chapter", "min_words_per_chapter", "max_words_per_chapter", "climax_max_words_bonus",
         "signing_target_words", "combat_mode", "min_emotion", "blurb", "tags", "premise", "story_bible", "style_anchor", "golden_three_eval",
         "cover_url", "cover_style", "status", "priority", "daily_target_chapters", "min_buffer_chapters", "paused",
     }
@@ -1234,15 +1241,20 @@ def upsert_character_with_diff(
                 final_stage = ""
             else:
                 final_aff = old_aff
-                if data.get("affinity") is not None:
-                    v_aff = int(data["affinity"])
-                    final_aff = -1 if v_aff < 0 else min(100, v_aff)
+                raw_in_aff = data.get("affinity")
+                if raw_in_aff is not None and str(raw_in_aff).strip() != "":
+                    v_aff = int(raw_in_aff)
+                    # #22 Avoid noisy None -> 0 initialization on untracked rivalry characters when no explicit stage is set
+                    if final_atype == "rivalry" and old_aff < 0 and v_aff == 0 and not str(data.get("affinity_stage") or "").strip():
+                        final_aff = old_aff
+                    else:
+                        final_aff = -1 if v_aff < 0 else min(100, v_aff)
                 elif data.get("affinity_delta") is not None:
                     delta_aff = max(-20, min(20, int(data["affinity_delta"])))
                     if delta_aff != 0:
                         base_aff = old_aff if old_aff >= 0 else 15
                         final_aff = max(0, min(100, base_aff + delta_aff))
-                if final_aff != old_aff:
+                if final_aff != old_aff and not (final_atype == "rivalry" and old_aff < 0 and final_aff <= 0):
                     diff_lbl = {"romance": "亲密度", "bond": "羁绊忠诚", "rivalry": "仇恨敌意"}.get(final_atype, "亲密度")
                     stats_diffs.append({"key": diff_lbl, "old": old_aff if old_aff >= 0 else None, "new": final_aff if final_aff >= 0 else None, "action": "updated"})
                 in_stage = str(data.get("affinity_stage") or "").strip()[:30]
@@ -1328,9 +1340,12 @@ def upsert_character_with_diff(
             aff_init = -1
             stage_init = ""
         else:
-            if data.get("affinity") is not None:
+            if data.get("affinity") is not None and str(data.get("affinity")).strip() != "":
                 v_aff = int(data["affinity"])
-                aff_init = -1 if v_aff < 0 else min(100, v_aff)
+                if atype_init == "rivalry" and v_aff == 0 and not str(data.get("affinity_stage") or "").strip():
+                    aff_init = -1
+                else:
+                    aff_init = -1 if v_aff < 0 else min(100, v_aff)
             elif data.get("affinity_delta") is not None and int(data["affinity_delta"]) != 0:
                 aff_init = max(0, min(100, 15 + max(-20, min(20, int(data["affinity_delta"])))))
             elif _is_love_interest_role(role_val):
@@ -1386,6 +1401,9 @@ def update_character(char_id: int, patch: Dict[str, Any], db_path: Optional[str]
     existing = get_character(char_id, db_path=db_path)
     if not existing:
         return None
+    patch = dict(patch)
+    if patch.get("abilities") is not None and patch.get("items_or_abilities") is None:
+        patch["items_or_abilities"] = patch["abilities"]
     str_allowed = {
         "name", "role", "personality", "appearance", "realm_or_level",
         "location", "relationships", "items_or_abilities", "status", "notes",
@@ -1957,6 +1975,7 @@ def _chapter_row(row: sqlite3.Row) -> Dict[str, Any]:
     d["memory_synced_hash"] = str(d.get("memory_synced_hash") or "")
     raw_cd = str(d.get("meme_density") or "").strip().lower()
     d["meme_density"] = normalize_meme_density(raw_cd, default="") if raw_cd else ""
+    d["is_climax"] = bool(d.get("is_climax", 0))
     return d
 
 
@@ -2100,7 +2119,7 @@ def update_chapter(chapter_id: int, patch: Dict[str, Any], db_path: Optional[str
         "outline", "hook_plan", "meme_density", "content", "summary", "planned_meme_terms", "used_meme_terms",
         "state_diff", "quality_report", "deep_review", "ai_audit_json",
         "status", "published_at", "published_url",
-        "emotion_score", "emotion_note",
+        "emotion_score", "emotion_note", "is_climax",
         "locked_for_edit", "publish_error", "publish_attempts", "memory_synced_hash",
     }
     sets, vals = [], []
@@ -2116,7 +2135,7 @@ def update_chapter(chapter_id: int, patch: Dict[str, Any], db_path: Optional[str
             v = json.dumps(v, ensure_ascii=False)
         elif k == "emotion_score":
             v = max(-5, min(5, int(v)))
-        elif k == "locked_for_edit":
+        elif k in ("locked_for_edit", "is_climax"):
             v = 1 if v else 0
         elif k == "publish_attempts":
             v = max(0, int(v))
@@ -2652,13 +2671,62 @@ def upsert_memory_summary(book_id: int, data: Dict[str, Any], db_path: Optional[
         return _memory_summary_row(row)
 
 
+def update_memory_summary(
+    book_id: int,
+    summary_id: int,
+    patch: Dict[str, Any],
+    db_path: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """#17 Patch an existing memory summary's scope, volume_no, chapter range, or summary text."""
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM memory_summaries WHERE id = ? AND book_id = ?",
+            (summary_id, book_id),
+        ).fetchone()
+        if not row:
+            return None
+        cur = _memory_summary_row(row)
+        new_scope = str(patch.get("scope") if patch.get("scope") is not None else cur["scope"]).strip().lower()
+        if new_scope not in ("arc", "volume"):
+            new_scope = cur["scope"]
+        new_start = max(1, int(patch["start_chapter"])) if patch.get("start_chapter") is not None else int(cur["start_chapter"])
+        new_end = max(new_start, int(patch["end_chapter"])) if patch.get("end_chapter") is not None else max(new_start, int(cur["end_chapter"]))
+        if "volume_no" in patch:
+            raw_v = patch["volume_no"]
+            new_vol = max(1, int(raw_v)) if raw_v is not None else max(1, int(cur.get("volume_no") or 1))
+        else:
+            new_vol = max(1, int(cur.get("volume_no") or 1))
+        new_summary = str(patch["summary"]).strip()[:1200] if patch.get("summary") is not None else cur["summary"]
+        ts = now_iso()
+        # Avoid UNIQUE(book_id, scope, start_chapter, end_chapter) collision with another stale row
+        conn.execute(
+            "DELETE FROM memory_summaries WHERE book_id = ? AND scope = ? AND start_chapter = ? AND end_chapter = ? AND id != ?",
+            (book_id, new_scope, new_start, new_end, summary_id),
+        )
+        if new_scope == "volume":
+            conn.execute(
+                "DELETE FROM memory_summaries WHERE book_id = ? AND scope = 'volume' AND volume_no = ? AND id != ?",
+                (book_id, new_vol, summary_id),
+            )
+        conn.execute(
+            """
+            UPDATE memory_summaries
+            SET scope = ?, volume_no = ?, start_chapter = ?, end_chapter = ?, summary = ?, updated_at = ?
+            WHERE id = ? AND book_id = ?
+            """,
+            (new_scope, new_vol, new_start, new_end, new_summary, ts, summary_id, book_id),
+        )
+        updated = conn.execute("SELECT * FROM memory_summaries WHERE id = ?", (summary_id,)).fetchone()
+        return _memory_summary_row(updated) if updated else None
+
+
 def delete_memory_summary(summary_id: int, db_path: Optional[str] = None) -> bool:
     with get_conn(db_path) as conn:
         return conn.execute("DELETE FROM memory_summaries WHERE id = ?", (summary_id,)).rowcount > 0
 
 
 def _detect_missing_compressions_in_conn(conn: sqlite3.Connection, book_id: int) -> List[Dict[str, Any]]:
-    """Detect completed 10-chapter arcs or completed prior volumes lacking a pyramid summary."""
+    """#17 Detect completed 10-chapter arcs (via >=80% chapter coverage set) or completed volumes lacking a pyramid summary."""
     alerts: List[Dict[str, Any]] = []
     ch_rows = conn.execute(
         "SELECT chapter_no, volume_no FROM chapters WHERE book_id = ? AND content != '' ORDER BY chapter_no ASC",
@@ -2672,15 +2740,18 @@ def _detect_missing_compressions_in_conn(conn: sqlite3.Connection, book_id: int)
         "SELECT scope, volume_no, start_chapter, end_chapter FROM memory_summaries WHERE book_id = ?",
         (book_id,),
     ).fetchall()
-    covered_ranges = [(int(r["start_chapter"]), int(r["end_chapter"])) for r in existing if r["scope"] in ("arc", "volume")]
+    covered_chapters = set()
+    for r in existing:
+        if r["scope"] in ("arc", "volume"):
+            covered_chapters.update(range(int(r["start_chapter"]), int(r["end_chapter"]) + 1))
     vol_covered = {int(r["volume_no"]) for r in existing if r["scope"] == "volume"}
     vol_ranges = [(int(r["start_chapter"]), int(r["end_chapter"])) for r in existing if r["scope"] == "volume"]
 
     max_block = (max_written // 10) * 10
     for end_ch in range(10, max_block + 1, 10):
         start_ch = end_ch - 9
-        covered = any(s <= start_ch and e >= end_ch for s, e in covered_ranges)
-        if not covered:
+        window_set = set(range(start_ch, end_ch + 1))
+        if len(window_set & covered_chapters) < 8:
             vol_no = next((int(r["volume_no"]) for r in ch_rows if int(r["chapter_no"]) == end_ch), 1)
             alerts.append(
                 {
@@ -2692,25 +2763,38 @@ def _detect_missing_compressions_in_conn(conn: sqlite3.Connection, book_id: int)
                 }
             )
 
+    # Check completed volumes from BOTH volumes table and prior written chapter volume transitions
+    vol_candidates: Dict[int, Tuple[int, int]] = {}
     vols_seen = sorted({int(r["volume_no"]) for r in ch_rows})
     if len(vols_seen) >= 2:
         for prev_vol in vols_seen[:-1]:
             v_chs = [int(r["chapter_no"]) for r in ch_rows if int(r["volume_no"]) == prev_vol]
-            if not v_chs:
-                continue
-            vmin, vmax = min(v_chs), max(v_chs)
-            # Clear volume alert if matched either by explicit volume_no OR by covering chapter span (#9)
-            range_covered = any(s <= vmin and e >= vmax for s, e in vol_ranges)
-            if prev_vol not in vol_covered and not range_covered:
-                alerts.append(
-                    {
-                        "scope": "volume",
-                        "volume_no": prev_vol,
-                        "start_chapter": vmin,
-                        "end_chapter": vmax,
-                        "message": f"📦 [建议卷终归档] 第 {prev_vol} 卷（第 {vmin}~{vmax} 章）尚未生成卷终遗产摘要",
-                    }
-                )
+            if v_chs:
+                vol_candidates[prev_vol] = (min(v_chs), max(v_chs))
+    for vr in conn.execute(
+        "SELECT volume_no, start_chapter, end_chapter, status FROM volumes WHERE book_id = ? ORDER BY volume_no ASC",
+        (book_id,),
+    ).fetchall():
+        vno = int(vr["volume_no"] or 0)
+        vs = int(vr["start_chapter"] or 0)
+        ve = int(vr["end_chapter"] or 0)
+        vst = str(vr["status"] or "").strip().lower()
+        if vno >= 1 and vs > 0 and ve >= vs and (vst == "completed" or max_written >= ve):
+            vol_candidates[vno] = (vs, ve)
+
+    for prev_vol in sorted(vol_candidates.keys()):
+        vmin, vmax = vol_candidates[prev_vol]
+        range_covered = any(s <= vmin and e >= vmax for s, e in vol_ranges)
+        if prev_vol not in vol_covered and not range_covered:
+            alerts.append(
+                {
+                    "scope": "volume",
+                    "volume_no": prev_vol,
+                    "start_chapter": vmin,
+                    "end_chapter": vmax,
+                    "message": f"📦 [建议卷终归档] 第 {prev_vol} 卷（第 {vmin}~{vmax} 章）尚未生成卷终遗产摘要",
+                }
+            )
     return alerts
 
 
