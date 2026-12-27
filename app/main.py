@@ -125,11 +125,13 @@ from app.meme_bridge import (
 )
 from app.writer import (
     SKIP_LEAD_CHARS,
+    STYLE_RADAR_ANNOUNCER_ENDING_PATTERN,
     STYLE_RADAR_CONTRAST_PATTERNS,
     STYLE_RADAR_CORP_JARGON_WORDS,
     STYLE_RADAR_GROUP_WORDS,
     STYLE_RADAR_HYPERBOLE_WORDS,
     STYLE_RADAR_MEME_CLICHE_WORDS,
+    STYLE_RADAR_OPENING_WEATHER_PATTERN,
     analyze_pacing_and_foreshadows,
     apply_state_diff_to_db,
     build_chapter_writing_prompts,
@@ -140,6 +142,7 @@ from app.writer import (
     detect_markdown_artifacts,
     estimate_chapter_emotion,
     evaluate_chapter_quality,
+    extract_chapter_opening,
     extract_chapter_state_diff,
     generate_book_blueprint,
     generate_next_outlines,
@@ -1821,9 +1824,9 @@ def _assemble_agent_writing_pack(
             book_context_hint=f"{' '.join(book.get('tags') or [])} {book.get('premise') or ''}",
         )
     else:
-        # #7 Soft-density on-demand mode: do NOT auto-stuff 5~14 random memes into writing-pack!
+        # #7 + #26 Soft-density optional-reference mode: do NOT auto-stuff memes or imply per-chapter quota!
         meme_res = {
-            "source": "agent_on_demand",
+            "source": "optional_reference_only",
             "items": [],
             "matrix_soft_cooled_count": 0,
             "inflight_demoted_count": 0,
@@ -1852,6 +1855,13 @@ def _assemble_agent_writing_pack(
         if unwritten_cnt <= 2
         else ""
     )
+    prior_written_openings = [
+        {"chapter_no": int(c["chapter_no"]), "opening": extract_chapter_opening(c.get("content") or "")}
+        for c in sorted(chapters, key=lambda x: int(x.get("chapter_no") or 0))
+        if int(c.get("chapter_no") or 0) < int(ch["chapter_no"])
+        and str(c.get("status") or "draft") in ("draft", "ready", "published")
+        and extract_chapter_opening(c.get("content") or "")
+    ][-4:]
     pack: Dict[str, Any] = {
         "ok": True,
         "has_task": True,
@@ -1868,6 +1878,7 @@ def _assemble_agent_writing_pack(
         "skill_rules": skill_rules,
         "memory_context": prompts["memory_context"],
         "memory_stats": prompts.get("memory_stats") or {},
+        "dormant_core_alerts": (prompts.get("memory_stats") or {}).get("dormant_core_alerts") or [],
         "pacing_alerts": pacing["pacing_alerts"],
         "ecg_stats": pacing.get("ecg_stats") or {},
         "word_bounds": compute_book_word_bounds(book),
@@ -1876,7 +1887,9 @@ def _assemble_agent_writing_pack(
         "dormant_foreshadows": pacing.get("dormant_foreshadows") or [],
         "memes": meme_res["items"],
         "meme_source": meme_res["source"],
+        "meme_policy": "置顶梗仅作补盲参考词典，绝非每章任务；鼓励自由发挥，used_meme_terms 留空完全正常",
         "pinned_memes_endpoint": f"/api/agent/memes?pinned_only=true&limit=50&book_id={book['id']}",
+        "recent_openings": prior_written_openings,
         "matrix_soft_cooled_count": meme_res.get("matrix_soft_cooled_count", 0),
         "inflight_demoted_count": meme_res.get("inflight_demoted_count", 0),
         "banned_cliches": AI_WEBNOVEL_CLICHES,
@@ -1894,6 +1907,8 @@ def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
     recent_tic_counts: Dict[str, int] = {}
     known_character_names: List[str] = []
     recent_titles: List[Dict[str, Any]] = []
+    recent_openings: List[Dict[str, Any]] = []
+    recent_climax_flags: List[bool] = []
     recent_climax_used_count = 0
     word_bounds: Dict[str, int] = compute_book_word_bounds(None)
     if book_id:
@@ -1916,11 +1931,15 @@ def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
                 for c in written_chs[-9:]
                 if str(c.get("title") or "").strip()
             ]
+            recent_openings = [
+                {"chapter_no": int(c["chapter_no"]), "opening": extract_chapter_opening(c.get("content") or "")}
+                for c in written_chs[-4:]
+                if extract_chapter_opening(c.get("content") or "")
+            ]
             base_max_w = int(word_bounds.get("max") or 2450)
-            recent_climax_used_count = sum(
-                1 for rc in written_chs[-5:]
-                if bool(rc.get("is_climax")) or int(rc.get("word_count") or 0) > base_max_w
-            )
+            # #32 Only chapters that ACTUALLY exceeded base_max_w consume the trailing-5 climax ceiling budget
+            recent_climax_flags = [int(rc.get("word_count") or 0) > base_max_w for rc in written_chs[-5:]]
+            recent_climax_used_count = sum(1 for flag in recent_climax_flags if flag)
     return {
         "ok": True,
         "book_id": book_id,
@@ -1939,12 +1958,64 @@ def agent_get_lint_rules(book_id: Optional[int] = Query(default=None)):
         "style_radar_contrast_patterns": list(STYLE_RADAR_CONTRAST_PATTERNS),
         "style_radar_meme_cliche_words": list(STYLE_RADAR_MEME_CLICHE_WORDS),
         "style_radar_corp_jargon_words": list(STYLE_RADAR_CORP_JARGON_WORDS),
+        "style_radar_opening_weather_pattern": STYLE_RADAR_OPENING_WEATHER_PATTERN,
+        "style_radar_announcer_ending_pattern": STYLE_RADAR_ANNOUNCER_ENDING_PATTERN,
         "recent_chapter_tic_counts": recent_tic_counts,
         "recent_titles": recent_titles,
+        "recent_openings": recent_openings,
         "climax_max_words_bonus": int(word_bounds.get("climax_bonus") or 0),
+        "recent_climax_flags": recent_climax_flags,
         "recent_climax_used_count": recent_climax_used_count,
         "known_character_names": known_character_names,
         "word_bounds": word_bounds,
+    }
+
+
+@app.get("/api/agent/books/{book_id}/outlines", dependencies=[Depends(verify_read_auth)])
+def agent_list_book_outlines(
+    book_id: int,
+    status: str = Query(default="pending"),
+    limit: int = Query(default=30, ge=1, le=200),
+):
+    """#29 Read-only outlines listing for multi-chapter batch writing (default: outline/draft pending chapters)."""
+    book = get_book(book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="未找到书籍")
+    chs = sorted(list_chapters(book_id), key=lambda c: int(c.get("chapter_no") or 0))
+    st_mode = str(status or "pending").strip().lower()
+    if st_mode == "pending":
+        filtered = [c for c in chs if str(c.get("status") or "outline") in ("outline", "draft")]
+    elif st_mode == "all":
+        filtered = chs
+    else:
+        allowed = {s.strip() for s in st_mode.split(",") if s.strip()}
+        filtered = [c for c in chs if str(c.get("status") or "outline") in allowed]
+    items = [
+        {
+            "chapter_id": c["id"],
+            "chapter_no": int(c["chapter_no"]),
+            "volume_no": int(c.get("volume_no") or 1),
+            "volume_title": c.get("volume_title") or "",
+            "title": c.get("title") or "",
+            "status": c.get("status") or "outline",
+            "word_count": int(c.get("word_count") or 0),
+            "emotion_score": int(c.get("emotion_score") or 0),
+            "emotion_note": c.get("emotion_note") or "",
+            "meme_density": c.get("meme_density") or "",
+            "is_climax": bool(c.get("is_climax")),
+            "scene_tags": c.get("scene_tags") or [],
+            "hook_plan": c.get("hook_plan") or "",
+            "outline": c.get("outline") or "",
+        }
+        for c in filtered[:limit]
+    ]
+    return {
+        "ok": True,
+        "book_id": book_id,
+        "book_title": book.get("title") or "",
+        "status_filter": st_mode,
+        "total_matching": len(filtered),
+        "items": items,
     }
 
 

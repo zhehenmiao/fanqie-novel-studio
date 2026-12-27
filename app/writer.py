@@ -214,6 +214,7 @@ def analyze_pacing_and_foreshadows(
                 "quality_level": str(qr.get("level") or ""),
                 "emotion_score": score,
                 "emotion_note": c.get("emotion_note") or "",
+                "used_meme_count": len([t for t in (c.get("used_meme_terms") or []) if str(t).strip()]),
                 "fs_planted": fs_planted_map.get(cno, []),
                 "fs_touched": fs_touched_map.get(cno, []),
                 "fs_resolved": fs_resolved_map.get(cno, []),
@@ -289,6 +290,14 @@ def analyze_pacing_and_foreshadows(
         if min(x["emotion_score"] for x in last10) > 0:
             pacing_alerts.append(
                 "【缺乏波谷蓄力】近 10 章最低情绪值仍 > 0，缺乏高压蓄力波谷！建议在下一大高潮前安排 1 章「强敌掀底牌/绝境倒计时/惊天黑幕」类高能负分章（-1 ~ -3，严禁写成降智窝囊虐主）！"
+            )
+
+    # #26 Reverse anti-checklist gentle reminder when >=80% (8~10) of recent 10 written chapters used pinned memes
+    if len(written_prev) >= 10:
+        recent10_meme_hits = sum(1 for x in written_prev[-10:] if int(x.get("used_meme_count") or 0) > 0)
+        if recent10_meme_hits >= 8:
+            pacing_alerts.append(
+                f"💡 近10章有 {recent10_meme_hits}/10 章使用了置顶梗词表，请注意避免“每章打卡小抄”惯性，多放开手脚用原创剧情反差与人物碰撞制造笑点（整章留空 used_meme_terms: [] 完全正常）。"
             )
 
     overdue_foreshadows: List[Dict[str, Any]] = []
@@ -401,8 +410,11 @@ _RE_MD_FENCE = re.compile(r"```")
 _RE_MD_QUOTE = re.compile(r"^>\s+")
 
 
+_RE_MD_HR = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})$")
+
+
 def detect_markdown_artifacts(content: str) -> List[Dict[str, Any]]:
-    """#6 Explicitly flag stray Markdown tokens (**, ##, ```, > ) with exact paragraph number instead of silently stripping."""
+    """#6 + #31 Explicitly flag stray Markdown tokens (**, ##, ```, > , ---, inline `) with exact paragraph number."""
     hits: List[Dict[str, Any]] = []
     paras = [p.strip() for p in str(content or "").split("\n") if p.strip()]
     for idx, p in enumerate(paras, 1):
@@ -414,6 +426,10 @@ def detect_markdown_artifacts(content: str) -> List[Dict[str, Any]]:
             hits.append({"para_no": idx, "kind": "bold", "match": "**", "preview": p[:32]})
         elif _RE_MD_QUOTE.match(p):
             hits.append({"para_no": idx, "kind": "blockquote", "match": "> ", "preview": p[:32]})
+        elif _RE_MD_HR.match(p):
+            hits.append({"para_no": idx, "kind": "hr", "match": p[:12], "preview": p[:32]})
+        elif "`" in p:
+            hits.append({"para_no": idx, "kind": "inline_code", "match": "`", "preview": p[:32]})
     return hits
 
 
@@ -569,8 +585,26 @@ STYLE_RADAR_CORP_JARGON_WORDS = (
     "范式",
 )
 
+# #25 Cross-chapter anti-inertia soft radar patterns (advisory-only, ZERO score deduction).
+STYLE_RADAR_OPENING_WEATHER_PATTERN = (
+    r"^(?:[一二三四五六七八九十\d]+月[一二三四五六七八九十\d]+[日号]"
+    r"|(?:周[一二三四五六日天]|星期[一二三四五六日天]|清晨|上午|中午|下午|傍晚|深夜|次日).{0,18}(?:阳光|日光|微风|晚风|晴空|夜色|雨|雪))"
+)
+STYLE_RADAR_ANNOUNCER_ENDING_PATTERN = (
+    r"拉开了.{0,6}序幕|崭新(?:的)?篇章|悄然启程|新的一页|拉开大幕|新的征程"
+)
 
-def detect_style_radar(content: str) -> List[str]:
+
+def extract_chapter_opening(content: str, max_chars: int = 45) -> str:
+    """Return the first non-empty paragraph truncated to max_chars for #25 opening_monotony detection."""
+    for line in re.split(r"\n+", str(content or "")):
+        s = line.strip()
+        if s:
+            return s[:max_chars]
+    return ""
+
+
+def detect_style_radar(content: str, recent_openings: Optional[List[str]] = None) -> List[str]:
     """Advisory-only living-prose soft radar (NEVER deducts score or blocks green/ready)."""
     text = str(content or "")
     tips: List[str] = []
@@ -625,6 +659,23 @@ def detect_style_radar(content: str) -> List[str]:
             tips.append(
                 f"段落长度偏均匀「AI节拍器」（标准差 {stdev_len:.1f}，极短句占比 {short_ratio * 100:.0f}%），建议穿插若干 5~18 字极短断句或动作打断拉出呼吸起伏"
             )
+    # #25 Cross-chapter opening_monotony (recent 5 chapters >=3 starting with date/weather)
+    cur_opening = paras[0][:45] if paras else ""
+    if cur_opening and re.search(STYLE_RADAR_OPENING_WEATHER_PATTERN, cur_opening):
+        prev_ops = [str(op or "").strip()[:45] for op in (recent_openings or []) if str(op or "").strip()][-4:]
+        hit_cnt = 1 + sum(1 for op in prev_ops if re.search(STYLE_RADAR_OPENING_WEATHER_PATTERN, op))
+        if hit_cnt >= 3:
+            tips.append(
+                f"✨ [开场同构提醒] 近5章有 {hit_cnt} 章均以日期/天气切入，建议下章改用台词直入、突发动作或承接上章半截话破除套路感"
+            )
+    # #25 Announcer-style elevated ending summary in the last 2 paragraphs
+    if paras:
+        tail_2 = "\n".join(paras[-2:])
+        ann_m = re.search(STYLE_RADAR_ANNOUNCER_ENDING_PATTERN, tail_2)
+        if ann_m:
+            tips.append(
+                f"✨ [章尾收口提醒] 章尾出现播音员式总结语（「{ann_m.group(0)}」），建议改为停在具体动作、物件特写、半截台词或反转瞬间"
+            )
     return tips
 
 
@@ -674,9 +725,10 @@ def evaluate_chapter_quality(
         and str(rc.get("status") or "draft") in ("draft", "ready", "published")
     ]
     trailing_5 = prior_written_all[-5:]
+    # #32 Only chapters that ACTUALLY exceeded base_max_w consume the trailing-5 climax ceiling quota!
     recent_climax_used = sum(
         1 for rc in trailing_5
-        if bool(rc.get("is_climax")) or count_chinese_words(str(rc.get("content") or "")) > base_max_w
+        if count_chinese_words(str(rc.get("content") or "")) > base_max_w
     )
     raw_emo = chapter.get("emotion_score")
     wants_climax = bool(chapter.get("is_climax")) or (raw_emo is not None and abs(int(raw_emo)) >= 4)
@@ -852,12 +904,10 @@ def evaluate_chapter_quality(
         issues.append(f"触发番茄敏感红线词：{'、'.join(sens[:3])}")
         score -= 40
 
-    # 9. Ending hook heuristic (last 180 chars)
+    # 9. #27 Ending hook heuristic (last 180 chars) -> zero-penalty advisory soft reminder (NEVER blocks green/ready!)
     tail = content[-180:]
     hook_signals = ("？", "?", "！", "!", "……", "——", "“", "「", "突然", "就在这时", "下一秒", "竟然", "居然")
-    if not any(sig in tail for sig in hook_signals):
-        issues.append("章尾悬念/钩子感偏弱，可点「重写钩子」增强断章留存")
-        score -= 8
+    ending_hook_weak = not any(sig in tail for sig in hook_signals)
 
     # 10. Cross-chapter ending hook dedup (gentle advisory warning — never causes red/yellow failure!)
     hook_warnings: List[str] = []
@@ -887,7 +937,14 @@ def evaluate_chapter_quality(
     title_pattern_warnings = check_title_pattern_warnings(prev_titles, [cur_title] if cur_title else [])
 
     # 12. Advisory-only living-prose soft radar (ZERO score deduction, NEVER blocks green/ready)
-    style_radar = detect_style_radar(content)
+    prev_openings = [
+        extract_chapter_opening(rc.get("content") or "")
+        for rc in prior_written_all
+        if extract_chapter_opening(rc.get("content") or "")
+    ][-4:]
+    style_radar = detect_style_radar(content, recent_openings=prev_openings)
+    if ending_hook_weak:
+        style_radar.append("章尾悬念/钩子信号偏弱（温馨留白/抒情/卷末收官章可忽略；常规章可补动作反转或半截台词增强断章留存）")
 
     score = max(0, score)
     level = "red" if sens else ("green" if score >= 85 and not issues else "yellow")
@@ -909,12 +966,31 @@ def evaluate_chapter_quality(
         "unverified_memes": unverified_memes[:6],
         "hook_warnings": hook_warnings[:4],
         "title_pattern_warnings": title_pattern_warnings[:4],
-        "style_radar": style_radar[:6],
+        "style_radar": style_radar[:8],
         "issues": issues,
     }
 
 
 # ---------- Anti-Amnesia Memory Assembler (~4000 Tokens) ----------
+
+
+def _truncate_at_sentence(text: str, max_chars: int) -> str:
+    """#28 Gracefully truncate text on a sentence/line boundary so L2 summaries never get chopped mid-word or mid-FS-ID."""
+    s = str(text or "").strip()
+    if max_chars <= 0 or len(s) <= max_chars:
+        return s
+    window = s[:max_chars]
+    min_sent = int(max_chars * 0.55)
+    for sep in ("。", "！", "？", "\n", "；"):
+        pos = window.rfind(sep)
+        if pos >= min_sent:
+            return window[: pos + 1].rstrip() + "（后文略）"
+    min_clause = int(max_chars * 0.65)
+    for sep in ("，", "、", "）", ")"):
+        pos = window.rfind(sep)
+        if pos >= min_clause:
+            return window[: pos + 1].rstrip() + "…（略）"
+    return window.rstrip() + "…（略）"
 
 
 def _valid_recall_terms(char: Dict[str, Any]) -> List[str]:
@@ -1057,13 +1133,19 @@ def build_memory_context_v3(
         if not any(vs <= int(a["start_chapter"]) and ve >= int(a["end_chapter"]) for vs, ve in vol_covered_ranges)
     ]
 
-    vol_sum_cap = min(480, int(320 * budget_scale))
-    arc_sum_cap = min(360, int(240 * budget_scale))
+    # #28 Widen L2 summary budgets & gracefully truncate at sentence boundaries (no mid-word/mid-FS-ID chopping!)
+    vol_recent_cap = min(900, max(800, int(600 * budget_scale)))
+    vol_older_cap = min(600, max(450, int(400 * budget_scale)))
+    arc_sum_cap = min(600, max(500, int(420 * budget_scale)))
     l2_lines: List[str] = []
-    for vs in vol_sums[-4:]:
-        l2_lines.append(f"- [第{vs.get('volume_no', 1)}卷终遗产｜第{vs['start_chapter']}~{vs['end_chapter']}章] {str(vs.get('summary') or '')[:vol_sum_cap]}")
+    recent_vols = vol_sums[-4:]
+    for idx_v, vs in enumerate(recent_vols):
+        cap_v = vol_recent_cap if idx_v >= max(0, len(recent_vols) - 2) else vol_older_cap
+        body_v = _truncate_at_sentence(str(vs.get("summary") or ""), cap_v)
+        l2_lines.append(f"- [第{vs.get('volume_no', 1)}卷终遗产｜第{vs['start_chapter']}~{vs['end_chapter']}章] {body_v}")
     for ac in filtered_arcs[-5:]:
-        l2_lines.append(f"- [Arc单元｜第{ac['start_chapter']}~{ac['end_chapter']}章] {str(ac.get('summary') or '')[:arc_sum_cap]}")
+        body_a = _truncate_at_sentence(str(ac.get("summary") or ""), arc_sum_cap)
+        l2_lines.append(f"- [Arc单元｜第{ac['start_chapter']}~{ac['end_chapter']}章] {body_a}")
     l2_block = ("【L2·金字塔压缩历史（前卷遗产与阶段单元）】\n" + "\n".join(l2_lines)) if l2_lines else ""
 
     # Recent chapter summaries scale cleanly with context budget
@@ -1167,6 +1249,33 @@ def build_memory_context_v3(
     selected_recalls = scored_recalls[:6]
     overflow_recalls = [x[3] for x in scored_recalls[6:]]
     folded_remaining = overflow_recalls + unhit_pool
+
+    # #30 Dormant core supporting character cleanup alerts (non-protagonist, non-romance, unseen >=30 chapters)
+    dormant_core_alerts: List[str] = []
+    if target_chapter_no > 30:
+        recent_30_chs = prev_chapters[-30:]
+        for c in core_chars:
+            if bool(c.get("is_protagonist")):
+                continue
+            if str(c.get("affinity_type") or "").strip().lower() == "romance":
+                continue
+            if is_inactive_char_status(str(c.get("status") or "")):
+                continue
+            eff_last_seen = int(c.get("last_seen_chapter") or 0)
+            c_terms = _valid_recall_terms(c)
+            if c_terms:
+                for rc in recent_30_chs:
+                    rc_no = int(rc.get("chapter_no") or 0)
+                    if rc_no > eff_last_seen:
+                        rc_txt = f"{rc.get('summary') or ''}\n{rc.get('content') or ''}"
+                        if any(t in rc_txt for t in c_terms):
+                            eff_last_seen = rc_no
+            gap = target_chapter_no - eff_last_seen
+            if gap >= 30:
+                dormant_core_alerts.append(
+                    f"💡 [记忆瘦身建议] core 角色「{c['name']}」(id={c['id']}) 已连续 {gap} 章未登场，"
+                    f"若已阶段退场可执行 archive-character {c['id']} --tier supporting --status dormant 释放 L3 记忆额度并更新最新身份。"
+                )
 
     char_lines: List[str] = []
     for c in core_chars:
@@ -1274,14 +1383,14 @@ def build_memory_context_v3(
     if len(full_text) > max_total_chars:
         # Progressive safe trimming scaled by budget (never touches L1_tail or protagonist_stats!)
         trim_plan = [
-            ("L2", int(900 * budget_scale)),
+            ("L2", int(2400 * budget_scale)),
             ("L3_factions", int(550 * budget_scale)),
             ("L3_folded", int(320 * budget_scale)),
             ("L1_recent", int(650 * budget_scale)),
             ("L3_fs", int(650 * budget_scale)),
             ("L3_tl", int(650 * budget_scale)),
             ("L3_chars", int(1600 * budget_scale)),
-            ("L2", int(450 * budget_scale)),
+            ("L2", int(1400 * budget_scale)),
             ("L3_factions", 0),
         ]
         for key, cap in trim_plan:
@@ -1289,7 +1398,7 @@ def build_memory_context_v3(
                 break
             cur = blocks.get(key) or ""
             if len(cur) > cap:
-                blocks[key] = (cur[:cap].rstrip() + "…") if cap > 0 else ""
+                blocks[key] = _truncate_at_sentence(cur, cap) if cap > 0 else ""
                 if key not in trimmed_sections:
                     trimmed_sections.append(key)
                 full_text = _assemble()
@@ -1324,6 +1433,7 @@ def build_memory_context_v3(
         },
         "core_chars": [c["name"] for c in core_chars],
         "active_supporting_chars": [c["name"] for c in active_supporting],
+        "dormant_core_alerts": dormant_core_alerts,
         "recalled_chars": recalled_names,
         "implicit_recalled_chars": implicit_recalled_names,
         "soft_folded_count": len(soft_folded_ids),

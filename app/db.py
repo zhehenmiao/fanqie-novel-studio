@@ -2031,6 +2031,8 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
             has_em = data.get("emotion_score") is not None
             em_val = max(-5, min(5, int(data["emotion_score"]))) if has_em else 0
             em_note = str(data.get("emotion_note") or "").strip()
+            has_used_memes = "used_meme_terms" in data and data.get("used_meme_terms") is not None
+            used_memes_json = json.dumps(data.get("used_meme_terms") or [], ensure_ascii=False) if has_used_memes else ""
             conn.execute(
                 """
                 UPDATE chapters
@@ -2046,6 +2048,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                     content = CASE WHEN ? != '' THEN ? ELSE content END,
                     word_count = CASE WHEN ? != '' THEN ? ELSE word_count END,
                     summary = CASE WHEN ? != '' THEN ? ELSE summary END,
+                    used_meme_terms = CASE WHEN ? = 1 THEN ? ELSE used_meme_terms END,
                     status = CASE WHEN ? != '' THEN ? ELSE status END,
                     updated_at = ?
                 WHERE id = ?
@@ -2063,6 +2066,7 @@ def upsert_chapter(book_id: int, data: Dict[str, Any], db_path: Optional[str] = 
                     content, content,
                     content, word_count,
                     str(data.get("summary") or ""), str(data.get("summary") or ""),
+                    1 if has_used_memes else 0, used_memes_json,
                     str(data.get("status") or ""), str(data.get("status") or ""),
                     ts,
                     existing["id"],

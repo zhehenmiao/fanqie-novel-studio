@@ -780,7 +780,8 @@ def test_p0_p1_p2_production_upgrades(client: TestClient, monkeypatch):
     # Verify #7 on-demand writing-pack (no forced random memes) + heavy intensity union floor on explicit preview!
     monkeypatch.setattr(meme_bridge, "get_runtime_meme_kb_config", lambda db_path=None: {"url": "", "api_key": ""})
     pack12 = client.get(f"/api/agent/writing-pack/{ch12_id}", headers=writer_h).json()
-    assert pack12["meme_source"] == "agent_on_demand"
+    assert pack12["meme_source"] == "optional_reference_only"
+    assert "补盲参考词典" in pack12["meme_policy"]
     assert pack12["memes"] == []
     prev12 = client.get(f"/api/books/{bid}/memes/preview?chapter_no=12", headers=admin_h).json()
     assert len(prev12["items"]) >= 12
@@ -3185,6 +3186,254 @@ def test_v36_upgrades_17_to_22(client: TestClient, monkeypatch):
         meme_metadata={"灭建国": {"match_pattern": r"[\u4e00-\u9fa5]建国", "study_note": "只取姓氏+建国造名句式"}},
     )
     assert qr_meme["unverified_memes"] == []
+
+
+def test_v37_anti_inertia_24_to_26(client: TestClient):
+    from app.config import DEFAULT_GLOBAL_WRITING_RULES
+    from app.db import upsert_chapter
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_v37_key"})
+    writer_h = {"Authorization": "Bearer fnw_v37_key"}
+
+    # #24 Backend global_rules includes creative freedom & 100-ch anti-formulaic rules
+    assert "置顶梗定位铁律" in DEFAULT_GLOBAL_WRITING_RULES
+    assert "used_meme_terms: []" in DEFAULT_GLOBAL_WRITING_RULES
+    assert "百章防隐性惯性" in DEFAULT_GLOBAL_WRITING_RULES
+
+    def _clean_body(first_para: str, last_para: str, target_words: int = 2250) -> str:
+        leads = list("周林陈许风雨灯门桌窗书茶伞猫钟铃")
+        paras = [first_para]
+        i = 0
+        while len("".join("".join(paras).split())) < target_words - len(last_para):
+            paras.append(f"{leads[i % len(leads)]}边教室走廊暖风吹过第{i + 1}扇木窗，黑板报粉笔字在午后光影里清晰可见。")
+            i += 1
+        paras.append(last_para)
+        return "\n\n".join(paras)
+
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "百章防惯性测试v37",
+            "genre": "校园二次元",
+            "skill_preset_id": "fanqie_female_gossip",
+            "combat_mode": "non_combat",
+            "volumes": [{"volume_no": 1, "title": "第一卷", "start_chapter": 1, "end_chapter": 20}],
+            "chapters": [{"chapter_no": n, "volume_no": 1, "title": f"第{n}节日常", "outline": "日常推进"} for n in range(1, 13)],
+        },
+    ).json()["book"]
+    bid = bk["id"]
+
+    # Seed chapters 1..10: 8 of 10 chapters use pinned memes; chapters 8, 9 start with date/weather
+    for n in range(1, 11):
+        if n == 8:
+            first_p = "九月十四日清晨，薄薄一层白雾贴着操场栏杆慢慢散开。"
+        elif n == 9:
+            first_p = "周二下午，斜照进实验室的阳光把烧杯影子拉得很长。"
+        else:
+            first_p = f"「第{n}组器材表怎么少了一页？」程知夏把夹板往桌上一拍。"
+        upsert_chapter(
+            bid,
+            {
+                "volume_no": 1,
+                "chapter_no": n,
+                "title": f"测试日常{n}",
+                "status": "ready",
+                "content": _clean_body(first_p, "「下节课之前，把原件放在我桌上！」"),
+                "emotion_score": 2 if n % 3 else -1,
+                "used_meme_terms": ["测试梗"] if n <= 8 else [],
+            },
+        )
+
+    # #26 next-task returns optional_reference_only, meme_policy, recent_openings, and anti-checklist pacing alert (8/10)
+    nt = client.get(f"/api/agent/next-task?book_id={bid}&include_prompts=false", headers=writer_h).json()
+    assert nt["meme_source"] == "optional_reference_only"
+    assert "补盲参考词典" in nt["meme_policy"]
+    assert "置顶梗定位铁律" in nt["global_rules"]
+    assert "百章防隐性惯性" in nt["global_rules"]
+    assert len(nt["recent_openings"]) == 4
+    assert any("近10章有 8/10 章使用了置顶梗词表" in a for a in nt["pacing_alerts"])
+
+    # #25 lint-rules exposes recent_openings & new soft radar patterns
+    lr = client.get(f"/api/agent/lint-rules?book_id={bid}", headers=writer_h).json()
+    assert len(lr["recent_openings"]) == 4
+    assert lr["style_radar_opening_weather_pattern"]
+    assert lr["style_radar_announcer_ending_pattern"]
+
+    # #25 Submit ch11 with 3rd date/weather opening + announcer ending -> ZERO score deduction, level=green, both soft tips fired!
+    ch11_id = nt["chapter"]["id"]
+    ch11_body = _clean_body(
+        "十月三号，操场北侧的晚风吹动着彩色拉花。",
+        "这一夜的蝉鸣里，属于他们崭新的篇章，终于拉开了盛大的序幕！",
+    )
+    sub11 = client.post(
+        f"/api/agent/submit-chapter/{ch11_id}",
+        headers=writer_h,
+        json={"title": "夜风与拉花", "content": ch11_body, "status": "ready", "emotion_score": 2},
+    ).json()
+    qr11 = sub11["quality_report"]
+    assert qr11["level"] == "green"
+    assert qr11["score"] == 100
+    assert any("开场同构提醒" in s and "3 章" in s for s in qr11["style_radar"])
+    assert any("章尾收口提醒" in s and "崭新的篇章" in s for s in qr11["style_radar"])
+
+    # #25 Submit ch12 breaking opening pattern with dialogue & concrete action ending -> neither soft tip fires!
+    nt12 = client.get(f"/api/agent/next-task?book_id={bid}&include_prompts=false", headers=writer_h).json()
+    # Now recent 10 (ch2..ch11) has only 7/10 chapters using pinned memes -> anti-checklist alert clears!
+    assert not any("使用了置顶梗词表" in a for a in nt12["pacing_alerts"])
+    ch12_body = _clean_body(
+        "「把这叠报名表先压在保温杯底下！」林舟伸手按住了差点飞走的纸页。",
+        "她把半块橘子塞进他掌心，转身就推开了排练室木门？",
+    )
+    sub12 = client.post(
+        f"/api/agent/submit-chapter/{nt12['chapter']['id']}",
+        headers=writer_h,
+        json={"title": "半块橘子", "content": ch12_body, "status": "ready", "emotion_score": 2},
+    ).json()
+    qr12 = sub12["quality_report"]
+    assert qr12["level"] == "green"
+    assert not any("开场同构提醒" in s for s in qr12["style_radar"])
+    assert not any("章尾收口提醒" in s for s in qr12["style_radar"])
+
+
+def test_v37_upgrades_27_to_32(client: TestClient):
+    from app.db import upsert_chapter, upsert_character, upsert_memory_summary
+    from app.writer import build_memory_context_v3, evaluate_chapter_quality
+
+    login = client.post("/api/auth/login", json={"password": "novelpass"})
+    admin_h = {"X-Admin-Token": login.json()["token"]}
+    client.put("/api/settings", headers=admin_h, json={"writer_api_key": "fnw_v37b_key"})
+    writer_h = {"Authorization": "Bearer fnw_v37b_key"}
+
+    def _clean_body(word_target: int, last_para: str) -> str:
+        leads = list("周林陈许风雨灯门桌窗书茶伞猫钟铃")
+        paras = []
+        i = 0
+        while len("".join("".join(paras).split())) < word_target - len(last_para):
+            paras.append(f"{leads[i % len(leads)]}边教室走廊暖风吹过第{i + 1}扇木窗，黑板报粉笔字在午后光影里清晰可见。")
+            i += 1
+        paras.append(last_para)
+        return "\n\n".join(paras)
+
+    bk = client.post(
+        "/api/agent/books",
+        headers=writer_h,
+        json={
+            "title": "v37全收官测试",
+            "genre": "校园二次元",
+            "skill_preset_id": "fanqie_female_gossip",
+            "combat_mode": "non_combat",
+            "volumes": [{"volume_no": 1, "title": "第一卷", "start_chapter": 1, "end_chapter": 40}],
+            "chapters": [
+                {"chapter_no": 1, "volume_no": 1, "title": "起手第一章", "outline": "开局", "emotion_score": 2, "meme_density": "light"},
+                {"chapter_no": 35, "volume_no": 1, "title": "第三十五章留白", "outline": "安静散步", "emotion_score": 1, "meme_density": "none"},
+                {"chapter_no": 36, "volume_no": 1, "title": "第三十六章待写", "outline": "规则漏洞反制", "emotion_score": 4, "meme_density": "medium"},
+            ],
+        },
+    ).json()["book"]
+    bid = bk["id"]
+
+    # #29 GET /api/agent/books/{bid}/outlines lists pending chapters cleanly
+    out_res = client.get(f"/api/agent/books/{bid}/outlines", headers=writer_h).json()
+    assert out_res["ok"] is True
+    assert out_res["total_matching"] == 3
+    assert [x["chapter_no"] for x in out_res["items"]] == [1, 35, 36]
+    assert out_res["items"][2]["outline"] == "规则漏洞反制"
+    assert out_res["items"][2]["emotion_score"] == 4
+
+    # #27 Quiet warm ending (no ? / ! / quotes / sudden) -> ZERO score deduction, level=green, advisory tip in style_radar!
+    quiet_body = _clean_body(2250, "傍晚的风掠过梧桐树梢，两人并肩沿着操场外圈走回宿舍楼下。")
+    ch35_id = out_res["items"][1]["chapter_id"]
+    sub35 = client.post(
+        f"/api/agent/submit-chapter/{ch35_id}",
+        headers=writer_h,
+        json={"title": "安静散步", "content": quiet_body, "status": "ready", "emotion_score": 1, "meme_density": "none"},
+    ).json()
+    assert sub35["quality_report"]["level"] == "green"
+    assert sub35["quality_report"]["score"] == 100
+    assert any("章尾悬念/钩子信号偏弱" in s for s in sub35["quality_report"]["style_radar"])
+
+    # #31 Inline backtick (`07`) AND standalone horizontal rule (---) MUST be caught by markdown_hits hard gate!
+    bt_body = quiet_body.replace("梧桐树梢", "`07`号梧桐树梢")
+    sub_bt = client.post(
+        f"/api/agent/submit-chapter/{ch35_id}",
+        headers=writer_h,
+        json={"title": "反引号测试", "content": bt_body, "status": "ready", "dry_run": True},
+    ).json()
+    assert sub_bt["quality_report"]["level"] == "yellow"
+    assert any(h["kind"] == "inline_code" for h in sub_bt["quality_report"]["markdown_hits"])
+
+    hr_body = quiet_body + "\n\n---\n\n操场路灯陆续亮起，晚自习铃声响彻教学楼。"
+    sub_hr = client.post(
+        f"/api/agent/submit-chapter/{ch35_id}",
+        headers=writer_h,
+        json={"title": "分割线测试", "content": hr_body, "status": "ready", "dry_run": True},
+    ).json()
+    assert sub_hr["quality_report"]["level"] == "yellow"
+    assert any(h["kind"] == "hr" for h in sub_hr["quality_report"]["markdown_hits"])
+
+    # #28 L2 volume summary up to 800+ chars is NOT chopped at 400 chars or mid-word!
+    long_vol_summary = (
+        "第一卷完整收官回顾：主角凭借规则漏洞在三次考核中稳步逆袭，与女主关系从针锋试探推至双向信任。"
+        * 12
+        + "终局推进FS#12并正式开启第二卷新地图。"
+    )  # ~560+ chars
+    assert len(long_vol_summary) > 520
+    upsert_memory_summary(
+        bid,
+        {"scope": "volume", "volume_no": 1, "start_chapter": 1, "end_chapter": 30, "summary": long_vol_summary},
+    )
+    # Also test >950 char summary gets truncated cleanly on sentence punctuation (never mid-word)
+    very_long_arc = ("阶段核心进展与伏笔推进记录，人物关系稳步变化并埋下关键线索。" * 25)  # ~750 chars (>600)
+    upsert_memory_summary(
+        bid,
+        {"scope": "arc", "volume_no": 1, "start_chapter": 31, "end_chapter": 34, "summary": very_long_arc},
+    )
+
+    # #30 Dormant core supporting character (unseen >=30 chapters) triggers cleanup reminder; protagonist & romance do NOT!
+    upsert_character(bid, {"name": "许知夏", "role": "主角", "tier": "core", "is_protagonist": True, "last_seen_chapter": 1})
+    upsert_character(bid, {"name": "周屿白", "role": "男主", "tier": "core", "affinity_type": "romance", "last_seen_chapter": 1})
+    old_rival = upsert_character(bid, {"name": "赵前副部", "role": "前副部长", "tier": "core", "affinity_type": "rivalry", "last_seen_chapter": 2})
+
+    # Mark ch1 as ready so next-task dispatches ch36 (chapter_no=36 > 30)
+    upsert_chapter(bid, {"volume_no": 1, "chapter_no": 1, "title": "起手第一章", "status": "ready", "content": quiet_body, "emotion_score": 2})
+
+    nt36 = client.get(f"/api/agent/next-task?book_id={bid}&include_prompts=false", headers=writer_h).json()
+    assert nt36["chapter"]["chapter_no"] == 36
+    # Full 560+ char volume summary preserved completely (not chopped at 400!)
+    assert "终局推进FS#12并正式开启第二卷新地图。" in nt36["memory_context"]
+    # >600 char arc summary truncated cleanly on "。（后文略）"
+    assert "。（后文略）" in nt36["memory_context"]
+    # Dormant core alert fires ONLY for 赵前副部, NOT for protagonist or romance!
+    dca = nt36["dormant_core_alerts"]
+    assert len(dca) == 1
+    assert f"赵前副部」(id={old_rival['id']})" in dca[0]
+
+    # #32 High-emotion / is_climax chapters that stay <= 2450 words do NOT consume the trailing-5 climax quota!
+    short_climax = _clean_body(2250, "「方案换掉，现在上台！」")
+    long_climax = _clean_body(2530, "「方案换掉，现在上台！」")
+    for cno in (31, 32):
+        upsert_chapter(
+            bid,
+            {"volume_no": 1, "chapter_no": cno, "title": f"高情绪常规字数{cno}", "status": "ready", "content": short_climax, "emotion_score": 4},
+        )
+    # Also verify lint-rules reports recent_climax_used_count == 0 (since ch1/31/32/35 are all <= 2450!)
+    lr36 = client.get(f"/api/agent/lint-rules?book_id={bid}", headers=writer_h).json()
+    assert lr36["recent_climax_used_count"] == 0
+    assert lr36["recent_climax_flags"] == [False, False, False, False]
+
+    qr36 = evaluate_chapter_quality(
+        chapter={"chapter_no": 36, "title": "真正大高潮", "content": long_climax, "is_climax": True, "emotion_score": 4},
+        book=bk,
+        recent_chapters=[
+            {"chapter_no": 31, "status": "ready", "content": short_climax, "is_climax": True},
+            {"chapter_no": 32, "status": "ready", "content": short_climax, "is_climax": True},
+        ],
+    )
+    assert qr36["climax_bonus_applied"] is True
+    assert qr36["level"] == "green"
 
 
 
